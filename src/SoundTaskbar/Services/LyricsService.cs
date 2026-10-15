@@ -249,12 +249,21 @@ public sealed class LyricsService : IDisposable
             return null;
         }
 
-        var duration = record.Duration is > 1 ? record.Duration.Value : Math.Max(plain.Length * 4, 30);
-        var step = duration / plain.Length;
-        var fake = new List<LyricLine>(plain.Length);
-        for (var i = 0; i < plain.Length; i++)
+        var cleaned = plain
+            .Select(StripParentheticals)
+            .Where(t => t.Length > 0)
+            .ToList();
+        if (cleaned.Count == 0)
         {
-            fake.Add(new LyricLine(TimeSpan.FromSeconds(i * step), plain[i]));
+            return null;
+        }
+
+        var duration = record.Duration is > 1 ? record.Duration.Value : Math.Max(cleaned.Count * 4, 30);
+        var step = duration / cleaned.Count;
+        var fake = new List<LyricLine>(cleaned.Count);
+        for (var i = 0; i < cleaned.Count; i++)
+        {
+            fake.Add(new LyricLine(TimeSpan.FromSeconds(i * step), cleaned[i]));
         }
 
         return new LyricsResult { Found = true, Lines = fake };
@@ -282,7 +291,7 @@ public sealed class LyricsService : IDisposable
                 continue;
             }
 
-            var text = matches[^1].Groups[4].Value.Trim();
+            var text = StripParentheticals(matches[^1].Groups[4].Value);
             if (text.Length == 0)
             {
                 continue;
@@ -327,6 +336,23 @@ public sealed class LyricsService : IDisposable
 
         return t;
     }
+
+    /// <summary>Drop (backup vocals) / [Chorus] style tags from lyric lines.</summary>
+    internal static string StripParentheticals(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return string.Empty;
+        }
+
+        var cleaned = ParentheticalRegex.Replace(text, string.Empty);
+        cleaned = Regex.Replace(cleaned, @"\s{2,}", " ").Trim();
+        return cleaned;
+    }
+
+    private static readonly Regex ParentheticalRegex = new(
+        @"\s*[\(\[][^\)\]]*[\)\]]",
+        RegexOptions.Compiled);
 
     private static List<string> ExpandArtists(string artist)
     {

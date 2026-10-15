@@ -128,6 +128,12 @@ public partial class MainWindow : Window
     /// <summary>Hide/show slides the content toward the tray by this much.</summary>
     private const double WidgetRevealShift = 10;
     private const int PrimarySwapMs = 560;
+    private const int LyricsCubeMs = 280;
+    private Image? _lyricsCubeGhost;
+    private ScaleTransform? _lyricsCubeGhostScale;
+    private ScaleTransform? _lyricsCubeLiveScale;
+    private DispatcherTimer? _lyricsCubeTimer;
+    private DateTime _lyricsCubeStart;
 
     private double ParkedReveal
     {
@@ -152,6 +158,7 @@ public partial class MainWindow : Window
         _viewModel.TrackSkipPreparing += OnTrackSkipPreparing;
         _viewModel.TrackSkipping += OnTrackSkipping;
         _viewModel.TrackSkipCancelled += OnTrackSkipCancelled;
+        _viewModel.LyricsLineChanging += OnLyricsLineChanging;
         foreach (var side in _viewModel.SideSessions)
         {
             side.PropertyChanged += OnSideSessionPropertyChanged;
@@ -309,6 +316,8 @@ public partial class MainWindow : Window
         _viewModel.TrackSkipPreparing -= OnTrackSkipPreparing;
         _viewModel.TrackSkipping -= OnTrackSkipping;
         _viewModel.TrackSkipCancelled -= OnTrackSkipCancelled;
+        _viewModel.LyricsLineChanging -= OnLyricsLineChanging;
+        StopLyricsCube(removeGhost: true);
         StopTrackSkipTimer();
         DiscardTrackSkipFaces();
         foreach (var side in _viewModel.SideSessions)
@@ -399,7 +408,148 @@ public partial class MainWindow : Window
             PrimaryMetaHost.BeginAnimation(WidthProperty, null);
             PrimaryMetaHost.ClearValue(WidthProperty);
             AnimateSourceNameForPair(pair: false, animate: _layoutReady);
+            StopLyricsCube(removeGhost: true);
         }
+    }
+
+    /// <summary>Snapshot old lyric face, then vertical cube-roll when the new line binds.</summary>
+    private void OnLyricsLineChanging(object? sender, EventArgs e)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.Invoke(() => OnLyricsLineChanging(sender, e));
+            return;
+        }
+
+        if (!_viewModel.IsLyricsMode ||
+            !_layoutReady ||
+            LyricsHost.Visibility != Visibility.Visible ||
+            LyricsCurrentText.ActualWidth < 1 ||
+            LyricsCurrentText.ActualHeight < 1)
+        {
+            return;
+        }
+
+        StopLyricsCube(removeGhost: true);
+
+        LyricsCurrentText.UpdateLayout();
+        var pixelsPerDip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        var bitmap = Snapshot(LyricsCurrentText, pixelsPerDip);
+        if (bitmap is null)
+        {
+            return;
+        }
+
+        var ghostScale = new ScaleTransform(1, 1);
+        var ghost = new Image
+        {
+            Source = bitmap,
+            Width = LyricsCurrentText.ActualWidth,
+            Height = LyricsCurrentText.ActualHeight,
+            Stretch = Stretch.Fill,
+            RenderTransformOrigin = new Point(0.5, 1),
+            RenderTransform = ghostScale,
+            ClipToBounds = true,
+            IsHitTestVisible = false,
+            Opacity = 0
+        };
+        var pos = LyricsCurrentText.TranslatePoint(new Point(0, 0), SwapOverlay);
+        Canvas.SetLeft(ghost, pos.X);
+        Canvas.SetTop(ghost, pos.Y);
+        Panel.SetZIndex(ghost, 60);
+        SwapOverlay.Children.Add(ghost);
+
+        var liveScale = new ScaleTransform(1, 1);
+        LyricsCurrentText.RenderTransformOrigin = new Point(0.5, 0);
+        LyricsCurrentText.RenderTransform = liveScale;
+
+        _lyricsCubeGhost = ghost;
+        _lyricsCubeGhostScale = ghostScale;
+        _lyricsCubeLiveScale = liveScale;
+
+        // New text binds on the next dispatcher turn — then roll.
+        Dispatcher.BeginInvoke(
+            () =>
+            {
+                if (_lyricsCubeGhost is null || _lyricsCubeGhostScale is null || _lyricsCubeLiveScale is null)
+                {
+                    return;
+                }
+
+                _lyricsCubeGhost.Opacity = 1;
+                _lyricsCubeGhostScale.ScaleY = 1;
+                _lyricsCubeLiveScale.ScaleY = 0;
+                LyricsCurrentText.Opacity = 1;
+
+                StopLyricsCubeTimerOnly();
+                _lyricsCubeStart = DateTime.UtcNow;
+                _lyricsCubeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+                _lyricsCubeTimer.Tick += OnLyricsCubeTick;
+                _lyricsCubeTimer.Start();
+            },
+            DispatcherPriority.Loaded);
+    }
+
+    private void OnLyricsCubeTick(object? sender, EventArgs e)
+    {
+        var t = Math.Clamp(
+            (DateTime.UtcNow - _lyricsCubeStart).TotalMilliseconds / LyricsCubeMs,
+            0,
+            1);
+        var ease = t * t * (3 - 2 * t);
+
+        if (_lyricsCubeGhostScale is not null)
+        {
+            _lyricsCubeGhostScale.ScaleY = 1 - ease;
+        }
+
+        if (_lyricsCubeGhost is not null)
+        {
+            _lyricsCubeGhost.Opacity = 1;
+        }
+
+        if (_lyricsCubeLiveScale is not null)
+        {
+            _lyricsCubeLiveScale.ScaleY = ease;
+        }
+
+        LyricsCurrentText.Opacity = 1;
+
+        if (t < 1)
+        {
+            return;
+        }
+
+        StopLyricsCube(removeGhost: true);
+    }
+
+    private void StopLyricsCubeTimerOnly()
+    {
+        if (_lyricsCubeTimer is null)
+        {
+            return;
+        }
+
+        _lyricsCubeTimer.Tick -= OnLyricsCubeTick;
+        _lyricsCubeTimer.Stop();
+        _lyricsCubeTimer = null;
+    }
+
+    private void StopLyricsCube(bool removeGhost)
+    {
+        StopLyricsCubeTimerOnly();
+
+        if (removeGhost && _lyricsCubeGhost is not null)
+        {
+            SwapOverlay.Children.Remove(_lyricsCubeGhost);
+        }
+
+        _lyricsCubeGhost = null;
+        _lyricsCubeGhostScale = null;
+        _lyricsCubeLiveScale = null;
+        LyricsCurrentText.RenderTransform = Transform.Identity;
+        LyricsCurrentText.RenderTransformOrigin = new Point(0.5, 0);
+        LyricsCurrentText.Opacity = 1;
     }
 
     private void OnSideSessionsChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -3598,10 +3748,6 @@ public partial class MainWindow : Window
         NextIcon.Foreground = iconBrush;
 
         LyricsCurrentText.Foreground = _titleBrush;
-        var dim = appearance.MutedForeground;
-        dim.A = 0x66;
-        LyricsPrevText.Foreground = new SolidColorBrush(dim);
-        LyricsNextText.Foreground = new SolidColorBrush(dim);
     }
 
     private void ApplyMenuAppearance(TaskbarAppearance appearance)

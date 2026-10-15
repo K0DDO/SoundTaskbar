@@ -165,9 +165,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
     private readonly Dictionary<string, bool> _kindCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly LyricsService _lyrics = new();
     private bool _lyricsMode;
-    private string _lyricsPrev = string.Empty;
     private string _lyricsCurrent = string.Empty;
-    private string _lyricsNext = string.Empty;
     private string _lyricsStatus = string.Empty;
     private IReadOnlyList<LyricLine> _lyricsLines = Array.Empty<LyricLine>();
     private int _lyricsIndex = -1;
@@ -276,6 +274,9 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 
     /// <summary>Armed skip expired without a title change — discard prepared ghosts.</summary>
     public event EventHandler? TrackSkipCancelled;
+
+    /// <summary>Fired on UI thread just before the visible lyric line changes (snapshot for cube).</summary>
+    public event EventHandler? LyricsLineChanging;
 
     public RelayCommand PreviousCommand { get; }
     public RelayCommand PlayPauseCommand { get; }
@@ -469,12 +470,6 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
     public Visibility LyricsPanelVisibility =>
         IsLyricsMode ? Visibility.Visible : Visibility.Collapsed;
 
-    public string LyricsPrevLine
-    {
-        get => _lyricsPrev;
-        private set => SetField(ref _lyricsPrev, value);
-    }
-
     public string LyricsCurrentLine
     {
         get => _lyricsCurrent;
@@ -485,12 +480,6 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
                 OnPropertyChanged(nameof(LyricsDisplayCurrent));
             }
         }
-    }
-
-    public string LyricsNextLine
-    {
-        get => _lyricsNext;
-        private set => SetField(ref _lyricsNext, value);
     }
 
     /// <summary>Shown as current line while loading / missing / instrumental.</summary>
@@ -532,9 +521,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
             CancelLyricsFetch();
             _lyricsLines = Array.Empty<LyricLine>();
             _lyricsIndex = -1;
-            LyricsPrevLine = string.Empty;
             LyricsCurrentLine = string.Empty;
-            LyricsNextLine = string.Empty;
             LyricsStatus = string.Empty;
             DesiredWidgetWidth = SoloWidgetWidth;
             _ = RefreshAsync(full: true);
@@ -1721,9 +1708,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
         CancelLyricsFetch();
         _lyricsLines = Array.Empty<LyricLine>();
         _lyricsTrackKey = null;
-        LyricsPrevLine = string.Empty;
         LyricsCurrentLine = string.Empty;
-        LyricsNextLine = string.Empty;
         LyricsStatus = string.Empty;
         _kindCache.Clear();
         CancelDemoteDelay();
@@ -2190,8 +2175,6 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
         _lyricsTrackKey = key;
         _lyricsLines = Array.Empty<LyricLine>();
         _lyricsIndex = -1;
-        LyricsPrevLine = string.Empty;
-        LyricsNextLine = string.Empty;
         LyricsCurrentLine = string.Empty;
         LyricsStatus = "Ищем текст…";
         _lyricsLoading = true;
@@ -2247,8 +2230,6 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
                 _lyricsLines = Array.Empty<LyricLine>();
                 LyricsStatus = "Текст не найден";
                 LyricsCurrentLine = string.Empty;
-                LyricsPrevLine = string.Empty;
-                LyricsNextLine = string.Empty;
                 return;
             }
 
@@ -2257,8 +2238,6 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
                 _lyricsLines = Array.Empty<LyricLine>();
                 LyricsStatus = "♪ instrumental";
                 LyricsCurrentLine = string.Empty;
-                LyricsPrevLine = string.Empty;
-                LyricsNextLine = string.Empty;
                 return;
             }
 
@@ -2276,24 +2255,27 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
         }
 
         var index = FindLyricIndex(position);
+        if (index < 0)
+        {
+            index = 0;
+        }
+
         if (index == _lyricsIndex)
         {
             return;
         }
 
-        _lyricsIndex = index;
-        LyricsPrevLine = index > 0 ? _lyricsLines[index - 1].Text : string.Empty;
-        LyricsCurrentLine = index >= 0 ? _lyricsLines[index].Text : (_lyricsLines[0].Text);
-        LyricsNextLine = index >= 0 && index + 1 < _lyricsLines.Count
-            ? _lyricsLines[index + 1].Text
-            : string.Empty;
-
-        if (index < 0)
+        var next = _lyricsLines[index].Text;
+        if (string.Equals(next, LyricsCurrentLine, StringComparison.Ordinal))
         {
-            LyricsPrevLine = string.Empty;
-            LyricsCurrentLine = _lyricsLines[0].Text;
-            LyricsNextLine = _lyricsLines.Count > 1 ? _lyricsLines[1].Text : string.Empty;
+            _lyricsIndex = index;
+            return;
         }
+
+        // UI snapshots the still-old TextBlock, then binds the new line and cubes.
+        LyricsLineChanging?.Invoke(this, EventArgs.Empty);
+        _lyricsIndex = index;
+        LyricsCurrentLine = next;
     }
 
     private int FindLyricIndex(TimeSpan position)
