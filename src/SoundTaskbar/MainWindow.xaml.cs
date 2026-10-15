@@ -231,9 +231,12 @@ public partial class MainWindow : Window
             _viewModel.ApplyParkedCompositeWidth(null);
             if (_taskbarHost is not null)
             {
-                _taskbarHost.DesiredWidgetWidthDip = MediaViewModel.SoloWidgetWidth;
+                _taskbarHost.DesiredWidgetWidthDip = _viewModel.IsLyricsMode
+                    ? _viewModel.ComputePlayPlayCompositeWidth(MediaViewModel.LyricsHostFixedWidth)
+                    : MediaViewModel.SoloWidgetWidth;
             }
 
+            ApplyLyricsPrimaryChrome();
             return;
         }
 
@@ -375,6 +378,27 @@ public partial class MainWindow : Window
             {
                 _taskbarHost.DesiredWidgetWidthDip = _viewModel.DesiredWidgetWidth;
             }
+        }
+        else if (e.PropertyName == nameof(MediaViewModel.IsLyricsMode))
+        {
+            ApplyLyricsPrimaryChrome();
+        }
+    }
+
+    /// <summary>Lyrics mode mirrors play+play primary: fixed meta width + collapsed source name.</summary>
+    private void ApplyLyricsPrimaryChrome()
+    {
+        if (_viewModel.IsLyricsMode)
+        {
+            PrimaryMetaHost.BeginAnimation(WidthProperty, null);
+            PrimaryMetaHost.Width = MediaViewModel.PlayPlayMetaWidth;
+            AnimateSourceNameForPair(pair: true, animate: _layoutReady);
+        }
+        else if (!_viewModel.IsPlayPlay)
+        {
+            PrimaryMetaHost.BeginAnimation(WidthProperty, null);
+            PrimaryMetaHost.ClearValue(WidthProperty);
+            AnimateSourceNameForPair(pair: false, animate: _layoutReady);
         }
     }
 
@@ -1342,11 +1366,20 @@ public partial class MainWindow : Window
         ParkedDivider.Opacity = fade;
 
         // play+play dismiss starts from the tighter play+play shell (no 32px jump); pause+play unchanged.
-        // Lyrics chip sits on the left like a parked chip — keep its rail in the shell so
-        // primary art/title are not crushed when ParkedReveal → 0.
+        // Lyrics mode uses the same play+play shell math (fixed lyrics chip as the "parked" width).
+        if (_viewModel.IsLyricsMode)
+        {
+            if (_taskbarHost is not null)
+            {
+                _taskbarHost.DesiredWidgetWidthDip =
+                    _viewModel.ComputePlayPlayCompositeWidth(MediaViewModel.LyricsHostFixedWidth);
+            }
+
+            return;
+        }
+
         var trim = MediaViewModel.PausePlayTrim + (_playPlayOpen ? MediaViewModel.PlayPlayExtraTrim : 0);
-        var lyricsRail = _viewModel.IsLyricsMode ? MediaViewModel.LyricsRailWidth : 0;
-        var shell = MediaViewModel.SoloWidgetWidth + lyricsRail +
+        var shell = MediaViewModel.SoloWidgetWidth +
                     p * (_parkedChipTarget + MediaViewModel.PausePlayDividerChrome - trim);
         if (_taskbarHost is not null)
         {

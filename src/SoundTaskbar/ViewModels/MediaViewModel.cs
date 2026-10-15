@@ -113,10 +113,13 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
     /// <summary>ParkedDivider width 2.5 + margins 8+6.</summary>
     public const double PausePlayDividerChrome = 16.5;
 
-    /// <summary>Fixed left lyrics chip width — lines wrap inside, no width jumps.</summary>
+    /// <summary>
+    /// Fixed left lyrics chip width (wrap inside). Sized like a play+play expanded chip
+    /// (art 28 + meta 96 + transport/volume chrome ≈ 200).
+    /// </summary>
     public const double LyricsHostFixedWidth = 200;
 
-    /// <summary>Lyrics host + divider chrome.</summary>
+    /// <summary>Lyrics host + divider — left rail contribution in play+play-style shell.</summary>
     public const double LyricsRailWidth = LyricsHostFixedWidth + PausePlayDividerChrome;
 
     private double _desiredWidgetWidth = SoloWidgetWidth;
@@ -288,8 +291,8 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
     public bool IsPlayPlay =>
         ShowParkedRail && SideSessions.Any(s => s.ShowExpandedMeta);
 
-    /// <summary>play+play → icon only (name width animated in UI); solo/pause+play → icon + name.</summary>
-    public bool ShowPairAppIcon => IsPlayPlay;
+    /// <summary>play+play / lyrics → icon only; solo/pause+play → icon + name.</summary>
+    public bool ShowPairAppIcon => IsPlayPlay || IsLyricsMode;
 
     public Visibility AppIconVisibility =>
         AppIcon is not null ? Visibility.Visible : Visibility.Collapsed;
@@ -446,7 +449,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
         private set => SetField(ref _hasSession, value);
     }
 
-    /// <summary>Solo music + synced lyrics panel; side chips are suppressed.</summary>
+    /// <summary>Lyrics chip left + play+play-sized primary; side chips suppressed.</summary>
     public bool IsLyricsMode
     {
         get => _lyricsMode;
@@ -458,6 +461,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
             }
 
             OnPropertyChanged(nameof(LyricsPanelVisibility));
+            OnPropertyChanged(nameof(ShowPairAppIcon));
             SaveLyricsModePreference(value);
         }
     }
@@ -537,8 +541,9 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
+    /// <summary>Same shell math as play+play with a fixed lyrics chip instead of a side session.</summary>
     private double LyricsShellWidth() =>
-        _lyricsMode ? SoloWidgetWidth + LyricsRailWidth : SoloWidgetWidth;
+        _lyricsMode ? ComputePlayPlayCompositeWidth(LyricsHostFixedWidth) : SoloWidgetWidth;
 
     public bool CanSkipNext
     {
