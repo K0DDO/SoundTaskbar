@@ -615,10 +615,10 @@
                                     Orientation="Horizontal"
                                     VerticalAlignment="Center"
                                     Visibility="{Binding LyricsPanelVisibility}">
-                            <!-- One text block (single line), cube-rolls on line change. -->
+                            <!-- One block (wrap up to ~3 lines), cube-rolls as a whole on line change. -->
                             <Border x:Name="LyricsHost"
                                     Width="200"
-                                    Height="28"
+                                    Height="36"
                                     Margin="0,0,2,0"
                                     VerticalAlignment="Center"
                                     ClipToBounds="True"
@@ -626,10 +626,11 @@
                                 <TextBlock x:Name="LyricsCurrentText"
                                            Text="{Binding LyricsDisplayCurrent}"
                                            FontFamily="Segoe UI Variable Text, Segoe UI"
-                                           FontSize="12"
+                                           FontSize="11"
+                                           LineHeight="12"
                                            FontWeight="SemiBold"
                                            Foreground="#F5F5F5"
-                                           TextWrapping="NoWrap"
+                                           TextWrapping="Wrap"
                                            TextTrimming="CharacterEllipsis"
                                            TextAlignment="Left"
                                            VerticalAlignment="Center"
