@@ -22,6 +22,9 @@ public static class LayoutShellMath
 		_ => SoloWidth,
 	};
 
+	public static double Composite(RightChipBase state, double chipWidth) =>
+		RightBaseWidth(state) + Math.Max(0.0, chipWidth) + DividerWidth;
+
 	public static double PausePlayComposite(double parkedReveal, double chipTarget)
 	{
 		parkedReveal = Math.Clamp(parkedReveal, 0.0, 1.0);

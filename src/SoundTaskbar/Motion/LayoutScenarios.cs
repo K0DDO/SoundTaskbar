@@ -12,9 +12,10 @@ public static class LayoutScenarios
 		bool open,
 		bool animate,
 		bool completeDismiss = true,
+		bool keepDividerOnClose = false,
 		ViewModels.RightChipBase closedBase = ViewModels.RightChipBase.Single)
 	{
-		if (!open && from.ParkedReveal < 0.01)
+		if (!open && from.ParkedReveal < 0.01 && from.DividerReveal < 0.01)
 		{
 			return new[]
 			{
@@ -29,6 +30,7 @@ public static class LayoutScenarios
 				Motion.Snap(from.With(
 					parkedReveal: 0.0,
 					parkedChipTarget: 0.0,
+					dividerReveal: 0.0,
 					shellWidth: LayoutShellMath.RightBaseWidth(closedBase),
 					railReveal: 0.0,
 					anchorRight: double.NaN)),
@@ -37,15 +39,22 @@ public static class LayoutScenarios
 
 		double chip = open ? Math.Max(1.0, surface.MeasureParkedChip()) : Math.Max(1.0, from.ParkedChipTarget);
 		bool playPlay = open && hooks.IsPlayPlay;
+		ViewModels.RightChipBase activeBase = open
+			? (playPlay ? ViewModels.RightChipBase.PlayPlay : ViewModels.RightChipBase.PausedPlay)
+			: closedBase;
+		double baseWidth = LayoutShellMath.RightBaseWidth(activeBase);
 		double shellTo = playPlay
 			? LayoutShellMath.PlayPlayComposite(chip)
 			: (open
 				? LayoutShellMath.PausePlayComposite(1.0, chip)
 				: LayoutShellMath.RightBaseWidth(closedBase));
 		LayoutFrame to = from.With(
-			shellWidth: shellTo,
+			shellWidth: !open && keepDividerOnClose
+				? LayoutShellMath.RightBaseWidth(closedBase) + LayoutShellMath.DividerWidth
+				: shellTo,
 			parkedReveal: open ? 1.0 : 0.0,
 			parkedChipTarget: chip,
+			dividerReveal: open || keepDividerOnClose ? 1.0 : 0.0,
 			railReveal: 0.0,
 			anchorRight: double.NaN);
 
@@ -72,26 +81,71 @@ public static class LayoutScenarios
 			};
 		}
 
-		return new[]
+		var phases = new List<IMotionPhase>();
+		if (open)
 		{
-			Motion.Lerp(to, LayoutChannels.Shell | LayoutChannels.Parked, MotionTiming.ParkedMs,
-				open ? EasingMode.EaseOut : EasingMode.EaseIn),
-			Motion.Do(() =>
+			LayoutFrame dividerOpen = from.With(
+				shellWidth: baseWidth + LayoutShellMath.DividerWidth,
+				parkedReveal: 0.0,
+				parkedChipTarget: chip,
+				dividerReveal: 1.0,
+				railReveal: 0.0,
+				anchorRight: double.NaN);
+			if (from.DividerReveal < 0.99)
 			{
-				if (open)
+				phases.Add(Motion.Lerp(
+					dividerOpen,
+					LayoutChannels.Shell | LayoutChannels.Divider,
+					MotionTiming.PhaseMs,
+					EasingMode.EaseOut));
+				phases.Add(Motion.Gap());
+			}
+			phases.Add(Motion.Lerp(
+				to,
+				LayoutChannels.Shell | LayoutChannels.Parked,
+				MotionTiming.ParkedMs,
+				EasingMode.EaseOut));
+		}
+		else
+		{
+			LayoutFrame chipHidden = from.With(
+				shellWidth: baseWidth + LayoutShellMath.DividerWidth,
+				parkedReveal: 0.0,
+				parkedChipTarget: chip,
+				dividerReveal: 1.0,
+				railReveal: 0.0,
+				anchorRight: double.NaN);
+			phases.Add(Motion.Lerp(
+				chipHidden,
+				LayoutChannels.Shell | LayoutChannels.Parked,
+				MotionTiming.ParkedMs,
+				EasingMode.EaseIn));
+			if (!keepDividerOnClose)
+			{
+				phases.Add(Motion.Gap());
+				phases.Add(Motion.Lerp(
+					to,
+					LayoutChannels.Shell | LayoutChannels.Divider,
+					MotionTiming.PhaseMs,
+					EasingMode.EaseIn));
+			}
+		}
+		phases.Add(Motion.Do(() =>
+		{
+			if (open)
+			{
+				surface.OnParkedOpened(playPlay, chip);
+			}
+			else
+			{
+				if (completeDismiss)
 				{
-					surface.OnParkedOpened(playPlay, chip);
+					surface.CompleteParkedDismiss();
 				}
-				else
-				{
-					if (completeDismiss)
-					{
-						surface.CompleteParkedDismiss();
-					}
-					surface.OnParkedClosed();
-				}
-			}),
-		};
+				surface.OnParkedClosed();
+			}
+		}));
+		return phases;
 	}
 
 	public static IReadOnlyList<IMotionPhase> RightBase(
@@ -106,6 +160,7 @@ public static class LayoutScenarios
 		LayoutFrame to = from.With(
 			shellWidth: LayoutShellMath.RightBaseWidth(state),
 			parkedReveal: 0.0,
+			dividerReveal: 0.0,
 			railReveal: 0.0,
 			nameWidth: name,
 			anchorRight: double.NaN);
@@ -114,10 +169,88 @@ public static class LayoutScenarios
 			{
 				Motion.Lerp(
 					to,
-					LayoutChannels.Shell | LayoutChannels.Parked | LayoutChannels.Rail | LayoutChannels.Name,
+					LayoutChannels.Shell | LayoutChannels.Parked | LayoutChannels.Divider | LayoutChannels.Rail | LayoutChannels.Name,
 					MotionTiming.PhaseMs),
 			}
 			: new[] { Motion.Snap(to) };
+	}
+
+	public static IReadOnlyList<IMotionPhase> RightBaseWithChip(
+		LayoutFrame from,
+		ILayoutSurface surface,
+		ViewModels.RightChipBase state,
+		double chipWidth)
+	{
+		LayoutFrame to = from.With(
+			shellWidth: LayoutShellMath.Composite(state, chipWidth),
+			parkedReveal: 1.0,
+			parkedChipTarget: chipWidth,
+			dividerReveal: 1.0,
+			nameWidth: state == ViewModels.RightChipBase.PlayPlay
+				? 0.0
+				: surface.MeasureSourceName(),
+			anchorRight: double.NaN);
+		return new[]
+		{
+			Motion.Lerp(
+				to,
+				LayoutChannels.Shell | LayoutChannels.Name,
+				MotionTiming.PhaseMs),
+		};
+	}
+
+	public static IReadOnlyList<IMotionPhase> RightBaseWithDivider(
+		LayoutFrame from,
+		ILayoutSurface surface,
+		ViewModels.RightChipBase state)
+	{
+		LayoutFrame to = from.With(
+			shellWidth: LayoutShellMath.RightBaseWidth(state) + LayoutShellMath.DividerWidth,
+			parkedReveal: 0.0,
+			dividerReveal: 1.0,
+			railReveal: 0.0,
+			nameWidth: state == ViewModels.RightChipBase.PlayPlay
+				? 0.0
+				: surface.MeasureSourceName(),
+			anchorRight: double.NaN);
+		return new[]
+		{
+			Motion.Lerp(
+				to,
+				LayoutChannels.Shell | LayoutChannels.Name,
+				MotionTiming.PhaseMs),
+		};
+	}
+
+	public static IReadOnlyList<IMotionPhase> LeftChipMorph(
+		LayoutFrame from,
+		ILayoutSurface surface,
+		bool expand,
+		double chipFrom,
+		double chipTo,
+		double shellFrom,
+		double shellTo)
+	{
+		return new[]
+		{
+			Motion.Do(() => surface.ApplyPlayPlaySideFrame(0.0, chipFrom, shellFrom)),
+			Motion.Progress(MotionTiming.PlayPlayHalfMs * 2, t =>
+			{
+				double chip = chipFrom + (chipTo - chipFrom) * t;
+				double shell = shellFrom + (shellTo - shellFrom) * t;
+				surface.ApplyPlayPlaySideFrame(t, chip, shell);
+			}, () =>
+			{
+				surface.ApplyPlayPlaySideFrame(1.0, chipTo, shellTo);
+				surface.OnPlayPlayMorphCompleted(expand, chipTo);
+			}),
+			Motion.Snap(from.With(
+				shellWidth: shellTo,
+				parkedReveal: 1.0,
+				parkedChipTarget: chipTo,
+				dividerReveal: 1.0,
+				anchorRight: double.NaN)),
+		};
 	}
 
 	public static IReadOnlyList<IMotionPhase> HideLyricsChip(
@@ -126,8 +259,9 @@ public static class LayoutScenarios
 		ViewModels.RightChipBase targetBase)
 	{
 		LayoutFrame to = from.With(
-			shellWidth: LayoutShellMath.RightBaseWidth(targetBase),
+			shellWidth: LayoutShellMath.RightBaseWidth(targetBase) + LayoutShellMath.DividerWidth,
 			parkedReveal: 0.0,
+			dividerReveal: 1.0,
 			railReveal: 0.0,
 			nameWidth: targetBase == ViewModels.RightChipBase.PlayPlay
 				? 0.0
@@ -138,7 +272,7 @@ public static class LayoutScenarios
 			Motion.Do(surface.StopLyricsCube),
 			Motion.Lerp(
 				to,
-				LayoutChannels.Shell | LayoutChannels.Rail | LayoutChannels.Parked | LayoutChannels.Name,
+				LayoutChannels.Shell | LayoutChannels.Divider | LayoutChannels.Rail | LayoutChannels.Parked | LayoutChannels.Name,
 				MotionTiming.PhaseMs,
 				EasingMode.EaseIn),
 		};
@@ -151,13 +285,15 @@ public static class LayoutScenarios
 	{
 		double primary = LayoutShellMath.RightBaseWidth(ViewModels.RightChipBase.PlayPlay);
 		LayoutFrame closed = from.With(
-			shellWidth: primary,
+			shellWidth: primary + LayoutShellMath.DividerWidth,
 			parkedReveal: 0.0,
+			dividerReveal: 1.0,
 			railReveal: 0.0,
 			nameWidth: 0.0,
 			anchorRight: double.NaN);
 		LayoutFrame open = closed.With(
 			shellWidth: LayoutShellMath.LyricsComposite(primary, 1.0),
+			dividerReveal: 0.0,
 			railReveal: 1.0);
 		return new IMotionPhase[]
 		{
@@ -166,9 +302,9 @@ public static class LayoutScenarios
 				hooks.ShowVideoNoLyricsStatus?.Invoke();
 				surface.SyncLyricsText();
 			}),
-			Motion.Lerp(open, LayoutChannels.Shell | LayoutChannels.Rail, MotionTiming.PhaseMs, EasingMode.EaseOut),
+			Motion.Lerp(open, LayoutChannels.Shell | LayoutChannels.Divider | LayoutChannels.Rail, MotionTiming.PhaseMs, EasingMode.EaseOut),
 			Motion.Gap(MotionTiming.VideoNoticeHoldMs),
-			Motion.Lerp(closed, LayoutChannels.Shell | LayoutChannels.Rail, MotionTiming.PhaseMs, EasingMode.EaseIn),
+			Motion.Lerp(closed, LayoutChannels.Shell | LayoutChannels.Divider | LayoutChannels.Rail, MotionTiming.PhaseMs, EasingMode.EaseIn),
 			Motion.Do(async _ =>
 			{
 				if (hooks.SetLyricsModeAsync != null)
@@ -180,6 +316,37 @@ public static class LayoutScenarios
 					await hooks.AfterLyricsModeOff();
 				}
 			}),
+		};
+	}
+
+	public static IReadOnlyList<IMotionPhase> PrepareLyricsHidden(
+		LayoutFrame from,
+		ILayoutSurface surface,
+		LayoutHooks hooks)
+	{
+		double primary = surface.LyricsPrimaryShell;
+		LayoutFrame ready = from.With(
+			shellWidth: LayoutShellMath.LyricsComposite(primary, 1.0),
+			parkedReveal: 0.0,
+			dividerReveal: 0.0,
+			railReveal: 1.0,
+			nameWidth: 0.0,
+			widgetReveal: 0.0,
+			anchorRight: double.NaN);
+		return new IMotionPhase[]
+		{
+			Motion.Do(async _ =>
+			{
+				if (hooks.WaitForLyricsReadyAsync != null)
+				{
+					await hooks.WaitForLyricsReadyAsync();
+				}
+				if (hooks.HasSession && hooks.IsLyricsMode && !hooks.IsVideo)
+				{
+					surface.SyncLyricsText();
+				}
+			}),
+			Motion.Snap(ready),
 		};
 	}
 
@@ -265,7 +432,7 @@ public static class LayoutScenarios
 		}
 		double chip = from.ParkedChipTarget > 1.0 ? from.ParkedChipTarget : Math.Max(1.0, surface.MeasureParkedChip());
 		LayoutFrame settled = from.With(
-			shellWidth: primary,
+			shellWidth: primary + (from.DividerReveal > 0.5 ? LayoutShellMath.DividerWidth : 0.0),
 			parkedReveal: 0.0,
 			parkedChipTarget: chip,
 			railReveal: 0.0,
@@ -288,39 +455,38 @@ public static class LayoutScenarios
 
 		phases.Add(Motion.Lerp(settled, LayoutChannels.Shell | LayoutChannels.Name | LayoutChannels.Parked, MotionTiming.PhaseMs));
 		phases.Add(Motion.Gap());
-		phases.Add(Motion.Do(() =>
+		phases.Add(Motion.Do(async _ =>
 		{
 			if (videoNotice)
 			{
 				hooks.ShowVideoNoLyricsStatus?.Invoke();
+			}
+			else if (hooks.WaitForLyricsReadyAsync != null)
+			{
+				await hooks.WaitForLyricsReadyAsync();
+			}
+			if (!hooks.HasSession || !hooks.IsLyricsMode)
+			{
+				return;
 			}
 			surface.SyncLyricsText();
 		}));
 
 		LayoutFrame railOpen = settled.With(
 			shellWidth: LayoutShellMath.LyricsComposite(primary, 1.0),
+			dividerReveal: 0.0,
 			railReveal: 1.0,
 			anchorRight: settled.AnchorRight);
-		phases.Add(Motion.Lerp(railOpen, LayoutChannels.Shell | LayoutChannels.Rail, MotionTiming.PhaseMs, EasingMode.EaseOut));
+		phases.Add(Motion.Lerp(
+			railOpen,
+			LayoutChannels.Shell | LayoutChannels.Divider | LayoutChannels.Rail,
+			MotionTiming.PhaseMs,
+			EasingMode.EaseOut));
 
 		if (videoNotice)
 		{
 			phases.Add(Motion.Gap(MotionTiming.VideoNoticeHoldMs));
 			phases.AddRange(LyricsExit(railOpen, surface, hooks));
-		}
-		else
-		{
-			phases.Add(Motion.Do(async _ =>
-			{
-				if (hooks.WaitForLyricsReadyAsync != null)
-				{
-					await hooks.WaitForLyricsReadyAsync();
-				}
-				if (hooks.HasSession && hooks.IsLyricsMode && !hooks.IsVideo)
-				{
-					surface.SyncLyricsText();
-				}
-			}));
 		}
 		return phases;
 	}

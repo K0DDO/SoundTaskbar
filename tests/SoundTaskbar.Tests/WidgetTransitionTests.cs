@@ -88,6 +88,140 @@ public sealed class WidgetTransitionTests
 	}
 
 	[Fact]
+	public void V5MorphsPairWithoutHidingLeftChip()
+	{
+		WidgetState from = Pair("side", ChipPlayback.Paused, "primary", ChipPlayback.Playing);
+		WidgetState to = Pair("side", ChipPlayback.Playing, "primary", ChipPlayback.Playing);
+
+		TransitionPlan plan = WidgetTransitionResolver.Resolve(from, new TransitionRequest(to));
+
+		Assert.Equal(
+			new[]
+			{
+				TransitionPrimitive.ChangeRightBaseWithChip,
+				TransitionPrimitive.CommitState,
+				TransitionPrimitive.MorphLeftChip,
+			},
+			plan.Steps);
+	}
+
+	[Fact]
+	public void V6MorphsLeftBeforeExpandingRight()
+	{
+		WidgetState from = Pair("side", ChipPlayback.Playing, "primary", ChipPlayback.Playing);
+		WidgetState to = Pair("side", ChipPlayback.Paused, "primary", ChipPlayback.Playing);
+
+		TransitionPlan plan = WidgetTransitionResolver.Resolve(
+			from,
+			new TransitionRequest(to, TransitionIntent.Demote));
+
+		Assert.Equal(
+			new[]
+			{
+				TransitionPrimitive.CommitState,
+				TransitionPrimitive.MorphLeftChip,
+				TransitionPrimitive.ChangeRightBaseWithChip,
+			},
+			plan.Steps);
+	}
+
+	[Fact]
+	public void V9KeepsDividerBetweenMediaAndLyricsChips()
+	{
+		WidgetState from = Pair("paused", ChipPlayback.Paused, "music", ChipPlayback.Playing);
+		WidgetState to = Lyrics("music");
+
+		TransitionPlan plan = WidgetTransitionResolver.Resolve(from, new TransitionRequest(to));
+
+		Assert.Equal(
+			new[]
+			{
+				TransitionPrimitive.HideChip,
+				TransitionPrimitive.CommitState,
+				TransitionPrimitive.ChangeRightBaseWithDivider,
+				TransitionPrimitive.ShowLyricsChip,
+			},
+			plan.Steps);
+	}
+
+	[Fact]
+	public void V11RebuildsWhenLyricsMovePlayingMusicToRight()
+	{
+		WidgetState from = Pair("music", ChipPlayback.Playing, "video", ChipPlayback.Playing);
+		WidgetState to = Lyrics("music");
+
+		TransitionPlan plan = WidgetTransitionResolver.Resolve(from, new TransitionRequest(to));
+
+		Assert.Equal(
+			new[]
+			{
+				TransitionPrimitive.HideWholeWidget,
+				TransitionPrimitive.CommitState,
+				TransitionPrimitive.ChangeRightBase,
+				TransitionPrimitive.PrepareLyricsChip,
+				TransitionPrimitive.ShowWholeWidget,
+			},
+			plan.Steps);
+	}
+
+	[Fact]
+	public void V10KeepsDividerWhileReturningFromLyrics()
+	{
+		WidgetState from = Lyrics("music");
+		WidgetState to = Pair("paused", ChipPlayback.Paused, "music", ChipPlayback.Playing);
+
+		TransitionPlan plan = WidgetTransitionResolver.Resolve(from, new TransitionRequest(to));
+
+		Assert.Equal(
+			new[]
+			{
+				TransitionPrimitive.HideLyricsChip,
+				TransitionPrimitive.CommitState,
+				TransitionPrimitive.ChangeRightBaseWithDivider,
+				TransitionPrimitive.ShowChip,
+			},
+			plan.Steps);
+	}
+
+	[Fact]
+	public void V13StartsOneAtomicVideoNoticePrimitive()
+	{
+		WidgetState from = Pair("paused", ChipPlayback.Paused, "video", ChipPlayback.Playing);
+		WidgetState to = VideoNotice("video");
+
+		TransitionPlan plan = WidgetTransitionResolver.Resolve(from, new TransitionRequest(to));
+
+		Assert.Equal(
+			new[]
+			{
+				TransitionPrimitive.HideChip,
+				TransitionPrimitive.CommitState,
+				TransitionPrimitive.ChangeRightBaseWithDivider,
+				TransitionPrimitive.ShowVideoNotice,
+			},
+			plan.Steps);
+	}
+
+	[Fact]
+	public void ColdStartRevealsFinalPairAtOnce()
+	{
+		WidgetState target = Pair("side", ChipPlayback.Playing, "primary", ChipPlayback.Playing);
+
+		TransitionPlan plan = WidgetTransitionResolver.Resolve(
+			WidgetState.Hidden,
+			new TransitionRequest(target, TransitionIntent.ColdStart));
+
+		Assert.Equal(
+			new[]
+			{
+				TransitionPrimitive.CommitState,
+				TransitionPrimitive.SnapState,
+				TransitionPrimitive.ShowWholeWidget,
+			},
+			plan.Steps);
+	}
+
+	[Fact]
 	public async Task CoordinatorFinishesCurrentThenUsesLatestTarget()
 	{
 		var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -137,4 +271,18 @@ public sealed class WidgetTransitionTests
 			leftPlayback == ChipPlayback.Playing ? RightChipBase.PlayPlay : RightChipBase.PausedPlay,
 			new ChipState(leftKey, ChipSlot.Left, leftPlayback),
 			new ChipState(rightKey, ChipSlot.Right, rightPlayback));
+
+	private static WidgetState Lyrics(string key) =>
+		new(
+			WidgetMode.LyricsPlay,
+			RightChipBase.PlayPlay,
+			new ChipState(key, ChipSlot.Left, ChipPlayback.Playing, ChipContentKind.Lyrics),
+			new ChipState(key, ChipSlot.Right, ChipPlayback.Playing));
+
+	private static WidgetState VideoNotice(string key) =>
+		new(
+			WidgetMode.LyricsPlay,
+			RightChipBase.PlayPlay,
+			new ChipState(key, ChipSlot.Left, ChipPlayback.Playing, ChipContentKind.VideoNotice),
+			new ChipState(key, ChipSlot.Right, ChipPlayback.Playing));
 }

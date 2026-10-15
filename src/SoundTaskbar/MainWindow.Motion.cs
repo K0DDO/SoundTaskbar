@@ -13,6 +13,10 @@ public partial class MainWindow : ILayoutSurface
 	private bool _transitionApplying;
 	private IChipSurface? _leftChipSurface;
 	private IChipSurface? _rightChipSurface;
+	private List<SideSessionViewModel>? _layoutMorphSides;
+	private double[]? _layoutMorphFrom;
+	private double[]? _layoutMorphTo;
+	private double[]? _layoutMorphMeta;
 
 	private bool LayoutMotionBusy => _layout?.IsBusy == true || _transitions?.IsBusy == true;
 
@@ -69,7 +73,10 @@ public partial class MainWindow : ILayoutSurface
 		if (playPlay)
 		{
 			_viewModel.ApplyPlayPlayCompositeWidth(chip);
-			ScheduleSideMorph();
+			if (!_transitionApplying)
+			{
+				ScheduleSideMorph();
+			}
 		}
 		else
 		{
@@ -97,14 +104,19 @@ public partial class MainWindow : ILayoutSurface
 
 	void ILayoutSurface.ApplyPlayPlaySideFrame(double t, double chipWidth, double shellWidth)
 	{
-		List<SideSessionViewModel> sides = ParkedList.Items.OfType<SideSessionViewModel>().ToList();
+		List<SideSessionViewModel> sides = _layoutMorphSides
+			?? ParkedList.Items.OfType<SideSessionViewModel>().ToList();
 		if (sides.Count == 0)
 		{
 			return;
 		}
-		double[] from = sides.Select(s => s.ExpandProgress).ToArray();
-		double[] to = sides.Select(s => s.ShowExpandedMeta && _viewModel.IsPlayPlay ? 1.0 : 0.0).ToArray();
-		double[] meta = sides.Select(s => s.ShowExpandedMeta ? MediaViewModel.PlayPlayMetaWidth : 0.0).ToArray();
+		_layoutMorphSides ??= sides;
+		_layoutMorphFrom ??= sides.Select(s => s.ExpandProgress).ToArray();
+		_layoutMorphTo ??= sides.Select(s => s.ShowExpandedMeta && _viewModel.IsPlayPlay ? 1.0 : 0.0).ToArray();
+		_layoutMorphMeta ??= sides.Select(s => s.ShowExpandedMeta ? MediaViewModel.PlayPlayMetaWidth : 0.0).ToArray();
+		double[] from = _layoutMorphFrom;
+		double[] to = _layoutMorphTo;
+		double[] meta = _layoutMorphMeta;
 		ApplySideFrame(sides, from, to, meta, t, chipWidth, shellWidth);
 		_parkedChipTarget = chipWidth;
 		_parkedOpen = true;
@@ -112,6 +124,10 @@ public partial class MainWindow : ILayoutSurface
 
 	void ILayoutSurface.OnPlayPlayMorphCompleted(bool expand, double chip)
 	{
+		_layoutMorphSides = null;
+		_layoutMorphFrom = null;
+		_layoutMorphTo = null;
+		_layoutMorphMeta = null;
 		_parkedChipTarget = chip;
 		_playPlayOpen = expand;
 		_parkedOpen = true;
@@ -152,6 +168,9 @@ public partial class MainWindow : ILayoutSurface
 			parked = 1.0;
 		}
 		double chip = _parkedChipTarget > 1.0 ? _parkedChipTarget : Math.Max(ParkedHost.ActualWidth, 0.0);
+		double divider = ParkedDividerWidth > 0.0
+			? Math.Clamp(ParkedDivider.ActualWidth / ParkedDividerWidth, 0.0, 1.0)
+			: 0.0;
 		double name = _pairNameCollapsed ? 0.0 : ReadSourceNameWidth(MeasureSourceNameWidth());
 		double widgetReveal = _taskbarHost?.RevealFraction ?? (_widgetShown ? 1.0 : 0.0);
 		return new LayoutFrame
@@ -160,6 +179,7 @@ public partial class MainWindow : ILayoutSurface
 			AnchorRight = anchor,
 			ParkedReveal = parked,
 			ParkedChipTarget = chip,
+			DividerReveal = divider,
 			RailReveal = _lyricsRailReveal,
 			NameWidth = name,
 			WidgetReveal = widgetReveal,
@@ -176,11 +196,12 @@ public partial class MainWindow : ILayoutSurface
 		SetValue(ParkedRevealProperty, parked);
 		_suppressParkedReveal = false;
 		ParkedHost.Width = chip * parked;
-		ParkedDivider.Width = ParkedDividerWidth * parked;
+		double divider = Math.Clamp(frame.DividerReveal, 0.0, 1.0);
+		ParkedDivider.Width = ParkedDividerWidth * divider;
 		ParkedDivider.Margin = new Thickness(0.0);
 		double parkedOpacity = Math.Clamp(parked * 2.0, 0.0, 1.0);
 		ParkedHost.Opacity = parkedOpacity;
-		ParkedDivider.Opacity = parkedOpacity;
+		ParkedDivider.Opacity = Math.Clamp(divider * 2.0, 0.0, 1.0);
 		_parkedOpen = parked > 0.01;
 		ParkedHost.IsHitTestVisible = _parkedOpen;
 
@@ -298,6 +319,7 @@ public partial class MainWindow : ILayoutSurface
 		bool open,
 		bool animate,
 		bool completeDismiss = true,
+		bool keepDividerOnClose = false,
 		RightChipBase closedBase = RightChipBase.Single)
 	{
 		if (open)
@@ -321,6 +343,7 @@ public partial class MainWindow : ILayoutSurface
 				open,
 				animate && _layoutReady,
 				completeDismiss,
+				keepDividerOnClose,
 				closedBase),
 			lockShell: false);
 	}
@@ -425,18 +448,49 @@ public partial class MainWindow : ILayoutSurface
 								animate: true),
 							lockShell: false);
 						break;
+					case TransitionPrimitive.ChangeRightBaseWithDivider:
+						await RunDirectorAsync(
+							LayoutScenarios.RightBaseWithDivider(
+								CaptureLayoutFrame(),
+								this,
+								plan.To.RightBase),
+							lockShell: false);
+						break;
+					case TransitionPrimitive.ChangeRightBaseWithChip:
+						await RunDirectorAsync(
+							LayoutScenarios.RightBaseWithChip(
+								CaptureLayoutFrame(),
+								this,
+								plan.To.RightBase,
+								Math.Max(1.0, ParkedHost.ActualWidth)),
+							lockShell: false);
+						break;
+					case TransitionPrimitive.MorphLeftChip:
+						await RunLeftChipMorphAsync(plan.To);
+						break;
 					case TransitionPrimitive.HideChip:
 						await RunParkedMotionAsync(
 							open: false,
 							animate: true,
 							completeDismiss: !plan.To.Left.HasValue,
+							keepDividerOnClose: plan.Steps.Contains(
+								TransitionPrimitive.ChangeRightBaseWithDivider),
 							closedBase: plan.From.RightBase);
 						break;
 					case TransitionPrimitive.ShowChip:
+						LeftChipSurface.SetPlaybackProgress(
+							plan.To.Mode == WidgetMode.PlayPlay ? 1.0 : 0.0);
 						await RunParkedMotionAsync(open: true, animate: true);
 						break;
 					case TransitionPrimitive.ShowLyricsChip:
 						await RunLyricsEnterInPlaceMotionAsync(videoNotice: false);
+						break;
+					case TransitionPrimitive.PrepareLyricsChip:
+						await RunDirectorAsync(
+							LayoutScenarios.PrepareLyricsHidden(
+								CaptureLayoutFrame(),
+								this,
+								BuildHooks()));
 						break;
 					case TransitionPrimitive.ShowVideoNotice:
 						await RunDirectorAsync(
@@ -501,9 +555,39 @@ public partial class MainWindow : ILayoutSurface
 		}
 
 		SyncParkedListAlignment(plan.To.Mode == WidgetMode.PlayPlay);
-		LeftChipSurface.SetPlaybackProgress(plan.To.Mode == WidgetMode.PlayPlay ? 1.0 : 0.0);
 		LeftChipSurface.SetReveal(plan.To.Left.HasValue ? 1.0 : 0.0);
 		RightChipSurface.SetReveal(plan.To.Right.HasValue ? 1.0 : 0.0);
+	}
+
+	private Task RunLeftChipMorphAsync(WidgetState target)
+	{
+		SideSessionViewModel? side = _viewModel.SideSessions.FirstOrDefault();
+		if (side == null)
+		{
+			return Task.CompletedTask;
+		}
+
+		double chipFrom = Math.Max(1.0, ParkedHost.ActualWidth > 1.0
+			? ParkedHost.ActualWidth
+			: _parkedChipTarget);
+		double metaFrom = side.MetaRailWidth;
+		double metaTo = side.ShowExpandedMeta ? side.MeasuredMetaRailWidth : 0.0;
+		double chipTo = Math.Max(1.0, chipFrom + metaTo - metaFrom);
+		double shellFrom = WidgetRoot.Width > 1.0
+			? WidgetRoot.Width
+			: LayoutShellMath.Composite(target.RightBase, chipFrom);
+		double shellTo = LayoutShellMath.Composite(target.RightBase, chipTo);
+		bool expand = target.Mode == WidgetMode.PlayPlay;
+		return RunDirectorAsync(
+			LayoutScenarios.LeftChipMorph(
+				CaptureLayoutFrame(),
+				this,
+				expand,
+				chipFrom,
+				chipTo,
+				shellFrom,
+				shellTo),
+			lockShell: false);
 	}
 
 	private sealed class PrimaryChipSurface : IChipSurface

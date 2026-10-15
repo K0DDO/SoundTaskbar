@@ -95,6 +95,11 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 - Геометрия правого chip имеет только `Single`, `PausedPlay`, `PlayPlay` (`RightChipBase`); других базовых состояний нет.
 - Левый chip — отдельное дополнение: сначала transition приходит в нужный right base, затем показывает дополнение.
 - Две paused-сессии не создают отдельный layout: остаётся `Single`.
+- Матрица V1–V14 реализована: divider имеет отдельный motion-channel; show = divider→chip, hide = chip→divider.
+- V5: сначала сужается right base, затем left paused→play без скрытия. V6: left play→paused, затем right base расширяется.
+- Lyrics reveal ждёт terminal lyrics state. V9/V10 сохраняют divider между заменой media/lyrics chip.
+- V11: music справа — in-place; music слева при video справа — full wipe/rebuild; два video — atomic notice cycle.
+- V13/V14 выполняются одной sequence: notice reveal→hold→hide, затем возврат pause+play через coordinator.
 - Видимы максимум два chip; дополнительные SMTC-сессии остаются только кандидатами planner.
 - `TransitionCoordinator` — единственный запускатель структурных анимаций: текущая sequence доигрывается, затем берётся последний desired target.
 - Same-state swap использует общий cube; different-state relocation использует hide → commit → show.
@@ -139,6 +144,6 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 
 ## Следующие шаги
 
-1. Прогнать вручную все пары `WidgetMode`, video notice, yield/restore и обе ветки demote.
+1. Прогнать вручную V1–V14, особенно V5/V6, три ветки V11 и неразрывный V13→V14.
 2. Перевести оставшиеся content-clocks swap/track-skip на общий `MotionClock`.
 3. Diff-based SMTC `RebuildSessions`; artwork content-hash; seek по клику.

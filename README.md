@@ -40,6 +40,11 @@ dotnet publish src/SoundTaskbar -p:PublishProfile=win-x64   # → dist\SoundTask
 трёх `RightChipBase`, и только следующей фазой к нему добавляется paused/play/lyrics chip.
 Отдельного paused+paused состояния нет.
 
+Divider и содержимое левого chip имеют отдельные последовательные фазы. Исключение —
+pause+play ↔ play+play: левый chip преобразуется на месте, без hide/show. Lyrics chip
+появляется только после завершения поиска текста; video notice проигрывается как одна
+неразрывная reveal → hold → hide sequence.
+
 Одинаковые по playback-state chip меняются местами общим cube-swap. Если при перестановке
 состояния различаются, выполняется полная последовательность hide → commit → show.
 Mode/event handlers не должны реализовывать собственные версии этих анимаций.

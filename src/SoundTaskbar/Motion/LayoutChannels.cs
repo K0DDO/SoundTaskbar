@@ -9,5 +9,6 @@ public enum LayoutChannels
 	Rail = 4,
 	Name = 8,
 	WidgetReveal = 16,
-	AllGeometry = Shell | Parked | Rail | Name | WidgetReveal,
+	Divider = 32,
+	AllGeometry = Shell | Parked | Rail | Name | WidgetReveal | Divider,
 }
