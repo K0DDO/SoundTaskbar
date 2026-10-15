@@ -423,44 +423,46 @@ public partial class MainWindow : Window
 
         if (!_viewModel.IsLyricsMode ||
             !_layoutReady ||
-            LyricsHost.Visibility != Visibility.Visible ||
-            LyricsCurrentText.ActualWidth < 1 ||
-            LyricsCurrentText.ActualHeight < 1)
+            LyricsChip.Visibility != Visibility.Visible ||
+            LyricsHost.ActualWidth < 1 ||
+            LyricsHost.ActualHeight < 1)
         {
             return;
         }
 
         StopLyricsCube(removeGhost: true);
 
-        LyricsCurrentText.UpdateLayout();
+        LyricsHost.UpdateLayout();
         var pixelsPerDip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-        var bitmap = Snapshot(LyricsCurrentText, pixelsPerDip);
+        // Snapshot the whole host block (one face), not wrapped multi-line fragments.
+        var bitmap = Snapshot(LyricsHost, pixelsPerDip);
         if (bitmap is null)
         {
             return;
         }
 
+        // Cube rolls upward: old face shrinks to the top, new grows in from the bottom.
         var ghostScale = new ScaleTransform(1, 1);
         var ghost = new Image
         {
             Source = bitmap,
-            Width = LyricsCurrentText.ActualWidth,
-            Height = LyricsCurrentText.ActualHeight,
+            Width = LyricsHost.ActualWidth,
+            Height = LyricsHost.ActualHeight,
             Stretch = Stretch.Fill,
-            RenderTransformOrigin = new Point(0.5, 1),
+            RenderTransformOrigin = new Point(0.5, 0),
             RenderTransform = ghostScale,
             ClipToBounds = true,
             IsHitTestVisible = false,
             Opacity = 0
         };
-        var pos = LyricsCurrentText.TranslatePoint(new Point(0, 0), SwapOverlay);
+        var pos = LyricsHost.TranslatePoint(new Point(0, 0), SwapOverlay);
         Canvas.SetLeft(ghost, pos.X);
         Canvas.SetTop(ghost, pos.Y);
         Panel.SetZIndex(ghost, 60);
         SwapOverlay.Children.Add(ghost);
 
         var liveScale = new ScaleTransform(1, 1);
-        LyricsCurrentText.RenderTransformOrigin = new Point(0.5, 0);
+        LyricsCurrentText.RenderTransformOrigin = new Point(0.5, 1);
         LyricsCurrentText.RenderTransform = liveScale;
 
         _lyricsCubeGhost = ghost;
@@ -548,7 +550,7 @@ public partial class MainWindow : Window
         _lyricsCubeGhostScale = null;
         _lyricsCubeLiveScale = null;
         LyricsCurrentText.RenderTransform = Transform.Identity;
-        LyricsCurrentText.RenderTransformOrigin = new Point(0.5, 0);
+        LyricsCurrentText.RenderTransformOrigin = new Point(0.5, 1);
         LyricsCurrentText.Opacity = 1;
     }
 
