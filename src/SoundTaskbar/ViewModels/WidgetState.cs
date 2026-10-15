@@ -4,10 +4,16 @@ public enum WidgetMode
 {
 	Hidden,
 	Single,
-	PausedPaused,
 	PausedPlay,
 	PlayPlay,
 	LyricsPlay,
+}
+
+public enum RightChipBase
+{
+	Single,
+	PausedPlay,
+	PlayPlay,
 }
 
 public enum ChipSlot
@@ -38,9 +44,13 @@ public readonly record struct ChipState(
 	public bool IsPlaying => Playback == ChipPlayback.Playing;
 }
 
-public sealed record WidgetState(WidgetMode Mode, ChipState? Left, ChipState? Right)
+public sealed record WidgetState(
+	WidgetMode Mode,
+	RightChipBase RightBase,
+	ChipState? Left,
+	ChipState? Right)
 {
-	public static WidgetState Hidden { get; } = new(WidgetMode.Hidden, null, null);
+	public static WidgetState Hidden { get; } = new(WidgetMode.Hidden, RightChipBase.Single, null, null);
 
 	public int VisibleChipCount => (Left.HasValue ? 1 : 0) + (Right.HasValue ? 1 : 0);
 

@@ -25,7 +25,7 @@ dotnet publish src/SoundTaskbar -p:PublishProfile=win-x64   # → dist\SoundTask
 ## Умеет
 
 - SMTC: title, artist, artwork, play/pause, next/prev (или seek ±10s)
-- До двух видимых chip: paused+paused, paused+play, play+play, lyrics+play
+- До двух видимых chip; геометрия правого имеет только три base-state: single, pause+play и play+play
 - Per-app volume + VU
 - Последовательные анимации через единый transition coordinator; одинаковые переходы переиспользуют общие примитивы
 
@@ -35,6 +35,10 @@ dotnet publish src/SoundTaskbar -p:PublishProfile=win-x64   # → dist\SoundTask
 левый и правый chip. `TransitionCoordinator` последовательно переводит committed state
 в последний desired state: текущая структурная анимация не отменяется и не пересекается
 со следующей.
+
+Левый chip не является новым базовым layout: сначала правый chip анимируется в один из
+трёх `RightChipBase`, и только следующей фазой к нему добавляется paused/play/lyrics chip.
+Отдельного paused+paused состояния нет.
 
 Одинаковые по playback-state chip меняются местами общим cube-swap. Если при перестановке
 состояния различаются, выполняется полная последовательность hide → commit → show.

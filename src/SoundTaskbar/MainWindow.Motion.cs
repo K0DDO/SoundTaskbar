@@ -294,7 +294,11 @@ public partial class MainWindow : ILayoutSurface
 		}
 	}
 
-	private Task RunParkedMotionAsync(bool open, bool animate)
+	private Task RunParkedMotionAsync(
+		bool open,
+		bool animate,
+		bool completeDismiss = true,
+		RightChipBase closedBase = RightChipBase.Single)
 	{
 		if (open)
 		{
@@ -310,7 +314,14 @@ public partial class MainWindow : ILayoutSurface
 			_parkedChipTarget = Math.Max(ParkedHost.ActualWidth, 72.0);
 		}
 		return RunDirectorAsync(
-			LayoutScenarios.ParkedToggle(CaptureLayoutFrame(), this, BuildHooks(), open, animate && _layoutReady),
+			LayoutScenarios.ParkedToggle(
+				CaptureLayoutFrame(),
+				this,
+				BuildHooks(),
+				open,
+				animate && _layoutReady,
+				completeDismiss,
+				closedBase),
 			lockShell: false);
 	}
 
@@ -326,9 +337,6 @@ public partial class MainWindow : ILayoutSurface
 	private Task RunLyricsEnterInPlaceMotionAsync(bool videoNotice) =>
 		RunDirectorAsync(LayoutScenarios.LyricsEnterInPlace(
 			CaptureLayoutFrame(), this, BuildHooks(fromParked: _parkedOpen || ParkedReveal > 0.01), videoNotice));
-
-	private Task RunLyricsExitMotionAsync() =>
-		RunDirectorAsync(LayoutScenarios.LyricsExit(CaptureLayoutFrame(), this, BuildHooks()));
 
 	private async Task RunPlayPlayMorphMotionAsync(bool animate)
 	{
@@ -408,33 +416,40 @@ public partial class MainWindow : ILayoutSurface
 					case TransitionPrimitive.ShowWholeWidget:
 						await RunWidgetWipeAsync(show: true);
 						break;
+					case TransitionPrimitive.ChangeRightBase:
+						await RunDirectorAsync(
+							LayoutScenarios.RightBase(
+								CaptureLayoutFrame(),
+								this,
+								plan.To.RightBase,
+								animate: true),
+							lockShell: false);
+						break;
 					case TransitionPrimitive.HideChip:
-						if (plan.From.Mode == WidgetMode.LyricsPlay)
-						{
-							await RunLyricsExitMotionAsync();
-						}
-						else
-						{
-							await RunParkedMotionAsync(open: false, animate: true);
-						}
+						await RunParkedMotionAsync(
+							open: false,
+							animate: true,
+							completeDismiss: !plan.To.Left.HasValue,
+							closedBase: plan.From.RightBase);
 						break;
 					case TransitionPrimitive.ShowChip:
 						await RunParkedMotionAsync(open: true, animate: true);
-						break;
-					case TransitionPrimitive.ChangeChipPlayback:
-						await RunPlayPlayMorphMotionAsync(animate: true);
 						break;
 					case TransitionPrimitive.ShowLyricsChip:
 						await RunLyricsEnterInPlaceMotionAsync(videoNotice: false);
 						break;
 					case TransitionPrimitive.ShowVideoNotice:
-						// The existing lyrics scenario owns the enter/hold/exit sequence.
-						await RunLyricsEnterInPlaceMotionAsync(videoNotice: true);
+						await RunDirectorAsync(
+							LayoutScenarios.VideoNotice(CaptureLayoutFrame(), this, BuildHooks()));
 						break;
 					case TransitionPrimitive.HideLyricsChip:
 						if (_lyricsRailReveal > 0.01)
 						{
-							await RunLyricsExitMotionAsync();
+							await RunDirectorAsync(
+								LayoutScenarios.HideLyricsChip(
+									CaptureLayoutFrame(),
+									this,
+									plan.To.RightBase));
 						}
 						break;
 					case TransitionPrimitive.Hold:
@@ -485,14 +500,7 @@ public partial class MainWindow : ILayoutSurface
 			_viewModel.CommitLyricsSourceRestart();
 		}
 
-		if (plan.Steps.Contains(TransitionPrimitive.HideWholeWidget))
-		{
-			SettleColdStartLayout();
-		}
-		else
-		{
-			SyncParkedListAlignment(plan.To.Mode == WidgetMode.PlayPlay);
-		}
+		SyncParkedListAlignment(plan.To.Mode == WidgetMode.PlayPlay);
 		LeftChipSurface.SetPlaybackProgress(plan.To.Mode == WidgetMode.PlayPlay ? 1.0 : 0.0);
 		LeftChipSurface.SetReveal(plan.To.Left.HasValue ? 1.0 : 0.0);
 		RightChipSurface.SetReveal(plan.To.Right.HasValue ? 1.0 : 0.0);

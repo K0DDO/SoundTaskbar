@@ -486,7 +486,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		}
 	}
 
-	public double LyricsPrimaryShellWidth => 250.0;
+	public double LyricsPrimaryShellWidth => SoloWidgetWidth - PlayPlayExtraTrim;
 
 	public double LyricsFullShellWidth => ComputePlayPlayCompositeWidth(200.0);
 
@@ -1511,7 +1511,9 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		else
 		{
 			bool flag2 = IsPlayPlay || _demoteDelayArmed;
-			List<MediaSessionSnapshot> list4 = BuildSideList(list, mediaSessionSnapshot3.SessionKey, null);
+			List<MediaSessionSnapshot> list4 = mediaSessionSnapshot3.IsPlaying
+				? BuildSideList(list, mediaSessionSnapshot3.SessionKey, null)
+				: new List<MediaSessionSnapshot>();
 			if (list4.Count > 0)
 			{
 				if (flag2)
@@ -1816,7 +1818,8 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			sideSessionViewModel = sideSessions[sideSessions.Count - 1];
 		}
 		SideSessionViewModel sideSessionViewModel2 = sideSessionViewModel;
-		if (!string.Equals(sideSessionViewModel2.SessionKey, _primarySessionKey, StringComparison.Ordinal))
+		if (!string.Equals(sideSessionViewModel2.SessionKey, _primarySessionKey, StringComparison.Ordinal)
+			&& sideSessionViewModel2.IsPlaying == IsPlaying)
 		{
 			CloseSideVolumeEditors();
 			if (IsVolumeEditorOpen)

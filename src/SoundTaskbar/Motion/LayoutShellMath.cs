@@ -1,5 +1,7 @@
 namespace SoundTaskbar.Motion;
 
+using SoundTaskbar.ViewModels;
+
 public static class LayoutShellMath
 {
 	public const double SoloWidth = 310.0;
@@ -12,6 +14,13 @@ public static class LayoutShellMath
 	public const double WidgetRevealShift = 10.0;
 
 	public static double ClampShell(double width) => Math.Clamp(width, MinShell, MaxShell);
+
+	public static double RightBaseWidth(RightChipBase state) => state switch
+	{
+		RightChipBase.PausedPlay => SoloWidth - PausePlayTrim,
+		RightChipBase.PlayPlay => SoloWidth - PlayPlayExtraTrim,
+		_ => SoloWidth,
+	};
 
 	public static double PausePlayComposite(double parkedReveal, double chipTarget)
 	{

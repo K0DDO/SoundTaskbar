@@ -16,9 +16,9 @@ public enum TransitionPrimitive
 {
 	HideWholeWidget,
 	ShowWholeWidget,
+	ChangeRightBase,
 	HideChip,
 	ShowChip,
-	ChangeChipPlayback,
 	SwapChipContentCube,
 	ReplaceChipContent,
 	HideLyricsChip,

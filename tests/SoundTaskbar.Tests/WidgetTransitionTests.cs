@@ -27,8 +27,8 @@ public sealed class WidgetTransitionTests
 	[Fact]
 	public void SamePlaybackSwapUsesCube()
 	{
-		WidgetState from = Pair("a", ChipPlayback.Paused, "b", ChipPlayback.Paused);
-		WidgetState to = Pair("b", ChipPlayback.Paused, "a", ChipPlayback.Paused);
+		WidgetState from = Pair("a", ChipPlayback.Playing, "b", ChipPlayback.Playing);
+		WidgetState to = Pair("b", ChipPlayback.Playing, "a", ChipPlayback.Playing);
 
 		TransitionPlan plan = WidgetTransitionResolver.Resolve(from, new TransitionRequest(to));
 
@@ -49,9 +49,42 @@ public sealed class WidgetTransitionTests
 			{
 				TransitionPrimitive.HideWholeWidget,
 				TransitionPrimitive.CommitState,
+				TransitionPrimitive.ChangeRightBase,
 				TransitionPrimitive.ShowWholeWidget,
+				TransitionPrimitive.ShowChip,
 			},
 			plan.Steps);
+	}
+
+	[Fact]
+	public void PairAppearsOnlyAfterRightBaseTransition()
+	{
+		WidgetState from = Single("primary", ChipPlayback.Playing);
+		WidgetState to = Pair("paused", ChipPlayback.Paused, "primary", ChipPlayback.Playing);
+
+		TransitionPlan plan = WidgetTransitionResolver.Resolve(from, new TransitionRequest(to));
+
+		Assert.Equal(
+			new[]
+			{
+				TransitionPrimitive.CommitState,
+				TransitionPrimitive.ChangeRightBase,
+				TransitionPrimitive.ShowChip,
+			},
+			plan.Steps);
+	}
+
+	[Fact]
+	public void TwoPausedSessionsRemainSingle()
+	{
+		WidgetState state = WidgetStatePlanner.Plan(
+			Session("primary", playing: false),
+			Session("side", playing: false),
+			lyricsMode: false);
+
+		Assert.Equal(WidgetMode.Single, state.Mode);
+		Assert.Equal(RightChipBase.Single, state.RightBase);
+		Assert.Null(state.Left);
 	}
 
 	[Fact]
@@ -92,7 +125,7 @@ public sealed class WidgetTransitionTests
 	};
 
 	private static WidgetState Single(string key, ChipPlayback playback) =>
-		new(WidgetMode.Single, null, new ChipState(key, ChipSlot.Right, playback));
+		new(WidgetMode.Single, RightChipBase.Single, null, new ChipState(key, ChipSlot.Right, playback));
 
 	private static WidgetState Pair(
 		string leftKey,
@@ -100,9 +133,8 @@ public sealed class WidgetTransitionTests
 		string rightKey,
 		ChipPlayback rightPlayback) =>
 		new(
-			leftPlayback == rightPlayback
-				? (leftPlayback == ChipPlayback.Playing ? WidgetMode.PlayPlay : WidgetMode.PausedPaused)
-				: WidgetMode.PausedPlay,
+			leftPlayback == ChipPlayback.Playing ? WidgetMode.PlayPlay : WidgetMode.PausedPlay,
+			leftPlayback == ChipPlayback.Playing ? RightChipBase.PlayPlay : RightChipBase.PausedPlay,
 			new ChipState(leftKey, ChipSlot.Left, leftPlayback),
 			new ChipState(rightKey, ChipSlot.Right, rightPlayback));
 }

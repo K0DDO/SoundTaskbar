@@ -24,10 +24,14 @@ public static class WidgetTransitionResolver
 				? Plan(from, to, request.Intent,
 					TransitionPrimitive.HideWholeWidget,
 					TransitionPrimitive.CommitState,
-					TransitionPrimitive.ShowWholeWidget)
+					TransitionPrimitive.ChangeRightBase,
+					TransitionPrimitive.ShowWholeWidget,
+					TransitionPrimitive.ShowChip)
 				: Plan(from, to, request.Intent,
+					TransitionPrimitive.HideChip,
 					TransitionPrimitive.CommitState,
-					TransitionPrimitive.ChangeChipPlayback);
+					TransitionPrimitive.ChangeRightBase,
+					TransitionPrimitive.ShowChip);
 		}
 		if (request.Intent == TransitionIntent.LyricsTrackRefresh)
 		{
@@ -47,14 +51,14 @@ public static class WidgetTransitionResolver
 		}
 		if (from.Mode == WidgetMode.Hidden)
 		{
-			return to.Mode == WidgetMode.LyricsPlay
-				? Plan(from, to,
-					TransitionPrimitive.CommitState,
-					TransitionPrimitive.ShowWholeWidget,
-					to.Left?.ContentKind == ChipContentKind.VideoNotice
-						? TransitionPrimitive.ShowVideoNotice
-						: TransitionPrimitive.ShowLyricsChip)
-				: Plan(from, to, TransitionPrimitive.CommitState, TransitionPrimitive.ShowWholeWidget);
+			var steps = new List<TransitionPrimitive>
+			{
+				TransitionPrimitive.CommitState,
+				TransitionPrimitive.ChangeRightBase,
+				TransitionPrimitive.ShowWholeWidget,
+			};
+			AddLeftShow(steps, to);
+			return new TransitionPlan(from, to, steps);
 		}
 		if (to.Mode == WidgetMode.Hidden)
 		{
@@ -70,19 +74,19 @@ public static class WidgetTransitionResolver
 			return Plan(from, to, TransitionPrimitive.SwapChipContentCube, TransitionPrimitive.CommitState);
 		}
 
-		if (from.Mode == WidgetMode.LyricsPlay || to.Mode == WidgetMode.LyricsPlay)
+		if (from.RightBase != to.RightBase || from.Left.HasValue != to.Left.HasValue
+			|| from.Mode == WidgetMode.LyricsPlay || to.Mode == WidgetMode.LyricsPlay)
 		{
-			return ResolveLyrics(from, to);
-		}
-		if (from.VisibleChipCount != to.VisibleChipCount)
-		{
-			return from.VisibleChipCount < to.VisibleChipCount
-				? Plan(from, to, TransitionPrimitive.CommitState, TransitionPrimitive.ShowChip)
-				: Plan(from, to, TransitionPrimitive.HideChip, TransitionPrimitive.CommitState);
+			var steps = new List<TransitionPrimitive>();
+			AddLeftHide(steps, from);
+			steps.Add(TransitionPrimitive.CommitState);
+			steps.Add(TransitionPrimitive.ChangeRightBase);
+			AddLeftShow(steps, to);
+			return new TransitionPlan(from, to, steps);
 		}
 		if (SameIdentitiesInSlots(from, to) && PlaybackChanged(from, to))
 		{
-			return Plan(from, to, TransitionPrimitive.ChangeChipPlayback, TransitionPrimitive.CommitState);
+			return Plan(from, to, TransitionPrimitive.CommitState);
 		}
 		if (!SameIdentitiesInSlots(from, to))
 		{
@@ -92,46 +96,45 @@ public static class WidgetTransitionResolver
 		return Plan(from, to, TransitionPrimitive.CommitState);
 	}
 
-	private static TransitionPlan ResolveLyrics(WidgetState from, WidgetState to)
+	private static void AddLeftHide(List<TransitionPrimitive> steps, WidgetState state)
 	{
-		if (to.Mode == WidgetMode.LyricsPlay)
+		if (!state.Left.HasValue)
 		{
-			if (to.Left?.ContentKind == ChipContentKind.VideoNotice)
-			{
-				return Plan(from, to,
-					TransitionPrimitive.HideChip,
-					TransitionPrimitive.CommitState,
-					TransitionPrimitive.ShowVideoNotice,
-					TransitionPrimitive.Hold,
-					TransitionPrimitive.HideVideoNotice);
-			}
-			return from.Mode == WidgetMode.PlayPlay
-				? FullRebuild(from, to)
-				: Plan(from, to,
-					TransitionPrimitive.HideChip,
-					TransitionPrimitive.CommitState,
-					TransitionPrimitive.ShowLyricsChip);
+			return;
 		}
-
-		return Plan(from, to,
-			TransitionPrimitive.HideLyricsChip,
-			TransitionPrimitive.CommitState,
-			to.HasPair ? TransitionPrimitive.ShowChip : TransitionPrimitive.Gap);
+		steps.Add(state.Mode == WidgetMode.LyricsPlay
+			? TransitionPrimitive.HideLyricsChip
+			: TransitionPrimitive.HideChip);
 	}
 
-	private static TransitionPlan FullRebuild(WidgetState from, WidgetState to) =>
-		to.Mode == WidgetMode.LyricsPlay
-			? Plan(from, to,
-				TransitionPrimitive.HideWholeWidget,
-				TransitionPrimitive.CommitState,
-				TransitionPrimitive.ShowWholeWidget,
-				to.Left?.ContentKind == ChipContentKind.VideoNotice
-					? TransitionPrimitive.ShowVideoNotice
-					: TransitionPrimitive.ShowLyricsChip)
-			: Plan(from, to,
-				TransitionPrimitive.HideWholeWidget,
-				TransitionPrimitive.CommitState,
-				TransitionPrimitive.ShowWholeWidget);
+	private static void AddLeftShow(List<TransitionPrimitive> steps, WidgetState state)
+	{
+		if (!state.Left.HasValue)
+		{
+			return;
+		}
+		if (state.Left?.ContentKind == ChipContentKind.VideoNotice)
+		{
+			steps.Add(TransitionPrimitive.ShowVideoNotice);
+			return;
+		}
+		steps.Add(state.Mode == WidgetMode.LyricsPlay
+			? TransitionPrimitive.ShowLyricsChip
+			: TransitionPrimitive.ShowChip);
+	}
+
+	private static TransitionPlan FullRebuild(WidgetState from, WidgetState to)
+	{
+		var steps = new List<TransitionPrimitive>
+		{
+			TransitionPrimitive.HideWholeWidget,
+			TransitionPrimitive.CommitState,
+			TransitionPrimitive.ChangeRightBase,
+			TransitionPrimitive.ShowWholeWidget,
+		};
+		AddLeftShow(steps, to);
+		return new TransitionPlan(from, to, steps);
+	}
 
 	private static bool IsSamePlaybackSwap(WidgetState from, WidgetState to) =>
 		from.Left is { } fromLeft

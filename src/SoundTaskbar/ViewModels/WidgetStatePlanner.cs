@@ -52,22 +52,21 @@ public static class WidgetStatePlanner
 				ChipSlot.Left,
 				right.Playback,
 				videoNotice ? ChipContentKind.VideoNotice : ChipContentKind.Lyrics);
-			return new WidgetState(WidgetMode.LyricsPlay, left, right);
+			return new WidgetState(WidgetMode.LyricsPlay, RightChipBase.PlayPlay, left, right);
 		}
 
-		if (side == null || !side.HasSession)
+		if (side == null || !side.HasSession || !right.IsPlaying)
 		{
-			return new WidgetState(WidgetMode.Single, null, right);
+			return new WidgetState(WidgetMode.Single, RightChipBase.Single, null, right);
 		}
 
 		ChipState leftMedia = MediaChip(side, ChipSlot.Left);
-		WidgetMode mode = (leftMedia.Playback, right.Playback) switch
-		{
-			(ChipPlayback.Paused, ChipPlayback.Paused) => WidgetMode.PausedPaused,
-			(ChipPlayback.Playing, ChipPlayback.Playing) => WidgetMode.PlayPlay,
-			_ => WidgetMode.PausedPlay,
-		};
-		return new WidgetState(mode, leftMedia, right);
+		bool playPlay = leftMedia.IsPlaying;
+		return new WidgetState(
+			playPlay ? WidgetMode.PlayPlay : WidgetMode.PausedPlay,
+			playPlay ? RightChipBase.PlayPlay : RightChipBase.PausedPlay,
+			leftMedia,
+			right);
 	}
 
 	public static WidgetState Plan(
@@ -94,25 +93,24 @@ public static class WidgetStatePlanner
 				ChipSlot.Left,
 				right.Playback,
 				videoNotice ? ChipContentKind.VideoNotice : ChipContentKind.Lyrics);
-			return new WidgetState(WidgetMode.LyricsPlay, left, right);
+			return new WidgetState(WidgetMode.LyricsPlay, RightChipBase.PlayPlay, left, right);
 		}
 
-		if (side == null)
+		if (side == null || !right.IsPlaying)
 		{
-			return new WidgetState(WidgetMode.Single, null, right);
+			return new WidgetState(WidgetMode.Single, RightChipBase.Single, null, right);
 		}
 
 		ChipState leftMedia = new(
 			side.SessionKey,
 			ChipSlot.Left,
 			side.IsPlaying ? ChipPlayback.Playing : ChipPlayback.Paused);
-		WidgetMode mode = (leftMedia.Playback, right.Playback) switch
-		{
-			(ChipPlayback.Paused, ChipPlayback.Paused) => WidgetMode.PausedPaused,
-			(ChipPlayback.Playing, ChipPlayback.Playing) => WidgetMode.PlayPlay,
-			_ => WidgetMode.PausedPlay,
-		};
-		return new WidgetState(mode, leftMedia, right);
+		bool playPlay = leftMedia.IsPlaying;
+		return new WidgetState(
+			playPlay ? WidgetMode.PlayPlay : WidgetMode.PausedPlay,
+			playPlay ? RightChipBase.PlayPlay : RightChipBase.PausedPlay,
+			leftMedia,
+			right);
 	}
 
 	private static ChipState MediaChip(MediaSessionSnapshot snapshot, ChipSlot slot) =>

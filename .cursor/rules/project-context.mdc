@@ -17,3 +17,5 @@ alwaysApply: true
 9. Mode and event handlers must compose shared transition primitives; never reimplement an animation.
 10. Same-playback chip swap uses the shared cube transition. Different-playback relocation uses hide → commit → show.
 11. Structural transitions are strictly sequential. While one runs, coalesce updates into the latest desired state.
+12. The right chip has exactly three geometry bases: `Single`, `PausedPlay`, `PlayPlay`. No other base is allowed.
+13. A left chip is an add-on phase: transition the right chip to its base first, then reveal the matching add-on.

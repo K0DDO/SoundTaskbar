@@ -5,7 +5,14 @@ namespace SoundTaskbar.Motion;
 /// <summary>Pure scenario builders — reusable anywhere a surface + hooks exist.</summary>
 public static class LayoutScenarios
 {
-	public static IReadOnlyList<IMotionPhase> ParkedToggle(LayoutFrame from, ILayoutSurface surface, LayoutHooks hooks, bool open, bool animate)
+	public static IReadOnlyList<IMotionPhase> ParkedToggle(
+		LayoutFrame from,
+		ILayoutSurface surface,
+		LayoutHooks hooks,
+		bool open,
+		bool animate,
+		bool completeDismiss = true,
+		ViewModels.RightChipBase closedBase = ViewModels.RightChipBase.Single)
 	{
 		if (!open && from.ParkedReveal < 0.01)
 		{
@@ -13,13 +20,16 @@ public static class LayoutScenarios
 			{
 				Motion.Do(() =>
 				{
-					surface.CompleteParkedDismiss();
+					if (completeDismiss)
+					{
+						surface.CompleteParkedDismiss();
+					}
 					surface.OnParkedClosed();
 				}),
 				Motion.Snap(from.With(
 					parkedReveal: 0.0,
 					parkedChipTarget: 0.0,
-					shellWidth: LayoutShellMath.SoloWidth,
+					shellWidth: LayoutShellMath.RightBaseWidth(closedBase),
 					railReveal: 0.0,
 					anchorRight: double.NaN)),
 			};
@@ -29,7 +39,9 @@ public static class LayoutScenarios
 		bool playPlay = open && hooks.IsPlayPlay;
 		double shellTo = playPlay
 			? LayoutShellMath.PlayPlayComposite(chip)
-			: (open ? LayoutShellMath.PausePlayComposite(1.0, chip) : LayoutShellMath.SoloWidth);
+			: (open
+				? LayoutShellMath.PausePlayComposite(1.0, chip)
+				: LayoutShellMath.RightBaseWidth(closedBase));
 		LayoutFrame to = from.With(
 			shellWidth: shellTo,
 			parkedReveal: open ? 1.0 : 0.0,
@@ -50,7 +62,10 @@ public static class LayoutScenarios
 					}
 					else
 					{
-						surface.CompleteParkedDismiss();
+						if (completeDismiss)
+						{
+							surface.CompleteParkedDismiss();
+						}
 						surface.OnParkedClosed();
 					}
 				}),
@@ -69,8 +84,100 @@ public static class LayoutScenarios
 				}
 				else
 				{
-					surface.CompleteParkedDismiss();
+					if (completeDismiss)
+					{
+						surface.CompleteParkedDismiss();
+					}
 					surface.OnParkedClosed();
+				}
+			}),
+		};
+	}
+
+	public static IReadOnlyList<IMotionPhase> RightBase(
+		LayoutFrame from,
+		ILayoutSurface surface,
+		ViewModels.RightChipBase state,
+		bool animate)
+	{
+		double name = state == ViewModels.RightChipBase.PlayPlay
+			? 0.0
+			: surface.MeasureSourceName();
+		LayoutFrame to = from.With(
+			shellWidth: LayoutShellMath.RightBaseWidth(state),
+			parkedReveal: 0.0,
+			railReveal: 0.0,
+			nameWidth: name,
+			anchorRight: double.NaN);
+		return animate
+			? new[]
+			{
+				Motion.Lerp(
+					to,
+					LayoutChannels.Shell | LayoutChannels.Parked | LayoutChannels.Rail | LayoutChannels.Name,
+					MotionTiming.PhaseMs),
+			}
+			: new[] { Motion.Snap(to) };
+	}
+
+	public static IReadOnlyList<IMotionPhase> HideLyricsChip(
+		LayoutFrame from,
+		ILayoutSurface surface,
+		ViewModels.RightChipBase targetBase)
+	{
+		LayoutFrame to = from.With(
+			shellWidth: LayoutShellMath.RightBaseWidth(targetBase),
+			parkedReveal: 0.0,
+			railReveal: 0.0,
+			nameWidth: targetBase == ViewModels.RightChipBase.PlayPlay
+				? 0.0
+				: surface.MeasureSourceName(),
+			anchorRight: double.NaN);
+		return new IMotionPhase[]
+		{
+			Motion.Do(surface.StopLyricsCube),
+			Motion.Lerp(
+				to,
+				LayoutChannels.Shell | LayoutChannels.Rail | LayoutChannels.Parked | LayoutChannels.Name,
+				MotionTiming.PhaseMs,
+				EasingMode.EaseIn),
+		};
+	}
+
+	public static IReadOnlyList<IMotionPhase> VideoNotice(
+		LayoutFrame from,
+		ILayoutSurface surface,
+		LayoutHooks hooks)
+	{
+		double primary = LayoutShellMath.RightBaseWidth(ViewModels.RightChipBase.PlayPlay);
+		LayoutFrame closed = from.With(
+			shellWidth: primary,
+			parkedReveal: 0.0,
+			railReveal: 0.0,
+			nameWidth: 0.0,
+			anchorRight: double.NaN);
+		LayoutFrame open = closed.With(
+			shellWidth: LayoutShellMath.LyricsComposite(primary, 1.0),
+			railReveal: 1.0);
+		return new IMotionPhase[]
+		{
+			Motion.Do(() =>
+			{
+				hooks.ShowVideoNoLyricsStatus?.Invoke();
+				surface.SyncLyricsText();
+			}),
+			Motion.Lerp(open, LayoutChannels.Shell | LayoutChannels.Rail, MotionTiming.PhaseMs, EasingMode.EaseOut),
+			Motion.Gap(MotionTiming.VideoNoticeHoldMs),
+			Motion.Lerp(closed, LayoutChannels.Shell | LayoutChannels.Rail, MotionTiming.PhaseMs, EasingMode.EaseIn),
+			Motion.Do(async _ =>
+			{
+				if (hooks.SetLyricsModeAsync != null)
+				{
+					await hooks.SetLyricsModeAsync(false);
+				}
+				if (hooks.AfterLyricsModeOff != null)
+				{
+					await hooks.AfterLyricsModeOff();
 				}
 			}),
 		};

@@ -72,10 +72,9 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 | Режим | Вид |
 |-------|-----|
 | Single | ширина ~310, marquee, VU, volume open → dissolve имени/времени в прогресс |
-| paused+paused | два compact chip; same-state swap через общий cube |
-| paused+play | левый chip + divider + правый primary; appear/dismiss 340ms |
-| play+play | morph от pause chip; fixed meta `PlayPlayMetaWidth=96`; demote: 1s hold → wipe или chip shrink |
-| lyrics+play | lyrics/notice слева принадлежит правому playing chip |
+| Single base | правый chip ~310, без левого дополнения |
+| pause+play base | правый chip сжат на `PausePlayTrim`; paused chip добавляется отдельной следующей фазой |
+| play+play base | правый chip сжат на `PlayPlayExtraTrim`; playing/lyrics/notice chip добавляется отдельной следующей фазой |
 | Нет сессии | pill-иконка + wipe к трею (`RevealFraction`); grace пустых 900ms |
 | Divider swap | vertical cube art/title/artist/icon; seek glyphs; slash-morph time; orange lerp |
 | Audio next/prev | art cube-roll; title/artist slide; timeline slash-morph (как swap); video = seek-only |
@@ -93,7 +92,9 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 ### Поведение — работает
 
 - Cold start: `_layoutReady` после `SettleColdStartLayout` (2× Loaded).
-- Hidden / Single / paused+paused / paused+play / play+play / lyrics+play представлены явным `WidgetMode`.
+- Геометрия правого chip имеет только `Single`, `PausedPlay`, `PlayPlay` (`RightChipBase`); других базовых состояний нет.
+- Левый chip — отдельное дополнение: сначала transition приходит в нужный right base, затем показывает дополнение.
+- Две paused-сессии не создают отдельный layout: остаётся `Single`.
 - Видимы максимум два chip; дополнительные SMTC-сессии остаются только кандидатами planner.
 - `TransitionCoordinator` — единственный запускатель структурных анимаций: текущая sequence доигрывается, затем берётся последний desired target.
 - Same-state swap использует общий cube; different-state relocation использует hide → commit → show.
