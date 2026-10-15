@@ -111,6 +111,10 @@
                       Header="Запускать с Windows"
                       IsCheckable="True"
                       Click="OnAutostartClick" />
+            <MenuItem x:Name="LyricsMenuItem"
+                      Header="Показать текст"
+                      IsCheckable="True"
+                      Click="OnLyricsClick" />
             <MenuItem Header="Перезапустить"
                       Click="OnRestartClick" />
             <Separator />
@@ -587,6 +591,7 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
                 <!-- No clip: play+play left transport must not be clipped -->
@@ -926,6 +931,51 @@
                         </Button>
                     </Grid>
                 </StackPanel>
+
+                <!-- Synced lyrics: prev (dim) / current / next (dim) -->
+                <Grid x:Name="LyricsHost"
+                      Grid.Column="4"
+                      Width="240"
+                      Margin="10,0,0,0"
+                      VerticalAlignment="Center"
+                      Visibility="{Binding LyricsPanelVisibility}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <TextBlock x:Name="LyricsPrevText"
+                               Grid.Row="0"
+                               Text="{Binding LyricsPrevLine}"
+                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                               FontSize="8"
+                               Foreground="#66B8C0CC"
+                               TextTrimming="CharacterEllipsis"
+                               TextWrapping="NoWrap"
+                               VerticalAlignment="Bottom"
+                               Opacity="0.85" />
+                    <TextBlock x:Name="LyricsCurrentText"
+                               Grid.Row="1"
+                               Text="{Binding LyricsDisplayCurrent}"
+                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                               FontSize="11"
+                               FontWeight="SemiBold"
+                               Foreground="#F5F5F5"
+                               TextTrimming="CharacterEllipsis"
+                               TextWrapping="NoWrap"
+                               Margin="0,1"
+                               VerticalAlignment="Center" />
+                    <TextBlock x:Name="LyricsNextText"
+                               Grid.Row="2"
+                               Text="{Binding LyricsNextLine}"
+                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                               FontSize="8"
+                               Foreground="#66B8C0CC"
+                               TextTrimming="CharacterEllipsis"
+                               TextWrapping="NoWrap"
+                               VerticalAlignment="Top"
+                               Opacity="0.85" />
+                </Grid>
             </Grid>
             <!-- Primary swap: snapshots of the old frame fly out here -->
             <Canvas x:Name="SwapOverlay"

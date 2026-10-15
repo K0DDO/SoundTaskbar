@@ -44,6 +44,7 @@ ViewModels/
 Services/
   MediaSessionService.cs   SMTC map, capture, transport, artwork decode
   AppVolumeService.cs      per-app volume/peak + IsAppRunning (кэш имён процессов)
+  LyricsService.cs         synced lyrics via lrclib.net (LRC)
   TaskbarHostService.cs    child на Shell_TrayWnd + region/reveal
   TaskbarAppearanceService.cs  tray sample → light/dark + accent
   StartupService.cs        HKCU Run
@@ -71,6 +72,7 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 | Нет сессии | pill-иконка + wipe к трею (`RevealFraction`); grace пустых 900ms |
 | Divider swap | vertical cube art/title/artist/icon; seek glyphs; slash-morph time; orange lerp |
 | Audio next/prev | art cube-roll; title/artist slide; timeline slash-morph (как swap); video = seek-only |
+| Lyrics mode | меню «Показать текст»; чипы скрыты; solo + панель 3 строк (prev dim / current / next dim); LRCLIB sync по Position |
 
 ## Важные ограничения Win11
 
@@ -90,6 +92,7 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 - Empty SMTC grace 900ms + tick refresh. Только `IsParkable` + running app.
 - Title edge-scrim из tray sample; resource brushes не мутировать.
 - UI exceptions → `%LOCALAPPDATA%\SoundTaskbar\errors.log`.
+- **Lyrics mode** (меню «Показать текст»): LRCLIB synced LRC; pref в `%LOCALAPPDATA%\SoundTaskbar\lyrics_mode`; ширина `Solo + LyricsPanelWidth`.
 
 ### Perf (сделано в аудите)
 

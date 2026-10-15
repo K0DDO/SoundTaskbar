@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Input;
@@ -112,6 +113,9 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
     /// <summary>ParkedDivider width 2.5 + margins 8+6.</summary>
     public const double PausePlayDividerChrome = 16.5;
 
+    /// <summary>Extra shell width for the 3-line lyrics panel (gap included).</summary>
+    public const double LyricsPanelWidth = 248;
+
     private double _desiredWidgetWidth = SoloWidgetWidth;
     /// <summary>Next plan should keep this key on the side (divider swap).</summary>
     private string? _forceParkedSideKey;
@@ -153,6 +157,17 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
     private readonly Dictionary<string, (string Title, string Artist)> _metaCache =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, bool> _kindCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly LyricsService _lyrics = new();
+    private bool _lyricsMode;
+    private string _lyricsPrev = string.Empty;
+    private string _lyricsCurrent = string.Empty;
+    private string _lyricsNext = string.Empty;
+    private string _lyricsStatus = string.Empty;
+    private IReadOnlyList<LyricLine> _lyricsLines = Array.Empty<LyricLine>();
+    private int _lyricsIndex = -1;
+    private string? _lyricsTrackKey;
+    private CancellationTokenSource? _lyricsCts;
+    private bool _lyricsLoading;
 
     public const double MeterHeight = 24;
     private const double SeekAnimSeconds = 0.3;
@@ -162,6 +177,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
     {
         _media = new MediaSessionService();
         _volume = new AppVolumeService();
+        _lyricsMode = LoadLyricsModePreference();
         _media.Changed += OnMediaChanged;
         _media.TimelineChanged += OnTimelineChanged;
 
@@ -311,7 +327,9 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 
         if (parkedMeasuredWidth is null || parkedMeasuredWidth < 1 || !ShowParkedRail)
         {
-            DesiredWidgetWidth = SoloWidgetWidth;
+            DesiredWidgetWidth = _lyricsMode
+                ? SoloWidgetWidth + LyricsPanelWidth
+                : SoloWidgetWidth;
             return;
         }
 
@@ -425,6 +443,97 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
     {
         get => _hasSession;
         private set => SetField(ref _hasSession, value);
+    }
+
+    /// <summary>Solo music + synced lyrics panel; side chips are suppressed.</summary>
+    public bool IsLyricsMode
+    {
+        get => _lyricsMode;
+        private set
+        {
+            if (!SetField(ref _lyricsMode, value))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(LyricsPanelVisibility));
+            SaveLyricsModePreference(value);
+        }
+    }
+
+    public Visibility LyricsPanelVisibility =>
+        IsLyricsMode ? Visibility.Visible : Visibility.Collapsed;
+
+    public string LyricsPrevLine
+    {
+        get => _lyricsPrev;
+        private set => SetField(ref _lyricsPrev, value);
+    }
+
+    public string LyricsCurrentLine
+    {
+        get => _lyricsCurrent;
+        private set
+        {
+            if (SetField(ref _lyricsCurrent, value))
+            {
+                OnPropertyChanged(nameof(LyricsDisplayCurrent));
+            }
+        }
+    }
+
+    public string LyricsNextLine
+    {
+        get => _lyricsNext;
+        private set => SetField(ref _lyricsNext, value);
+    }
+
+    /// <summary>Shown as current line while loading / missing / instrumental.</summary>
+    public string LyricsStatus
+    {
+        get => _lyricsStatus;
+        private set
+        {
+            if (SetField(ref _lyricsStatus, value))
+            {
+                OnPropertyChanged(nameof(LyricsDisplayCurrent));
+            }
+        }
+    }
+
+    /// <summary>Current lyric, or status placeholder when empty.</summary>
+    public string LyricsDisplayCurrent =>
+        string.IsNullOrEmpty(LyricsCurrentLine) ? LyricsStatus : LyricsCurrentLine;
+
+    public void SetLyricsMode(bool enabled)
+    {
+        if (IsLyricsMode == enabled)
+        {
+            return;
+        }
+
+        IsLyricsMode = enabled;
+        if (enabled)
+        {
+            CancelDemoteDelay();
+            _demoteCommitPending = false;
+            RequestParkedDismiss();
+            DesiredWidgetWidth = SoloWidgetWidth + LyricsPanelWidth;
+            _lyricsTrackKey = null;
+            _ = RefreshAsync(full: true);
+        }
+        else
+        {
+            CancelLyricsFetch();
+            _lyricsLines = Array.Empty<LyricLine>();
+            _lyricsIndex = -1;
+            LyricsPrevLine = string.Empty;
+            LyricsCurrentLine = string.Empty;
+            LyricsNextLine = string.Empty;
+            LyricsStatus = string.Empty;
+            DesiredWidgetWidth = SoloWidgetWidth;
+            _ = RefreshAsync(full: true);
+        }
     }
 
     public bool CanSkipNext
@@ -718,10 +827,12 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
         _volumeHideTimer.Stop();
         _parkedWatchdog.Stop();
         CancelDemoteDelay();
+        CancelLyricsFetch();
         _media.Changed -= OnMediaChanged;
         _media.TimelineChanged -= OnTimelineChanged;
         _media.Dispose();
         _volume.Dispose();
+        _lyrics.Dispose();
         _refreshLock.Dispose();
     }
 
@@ -900,6 +1011,23 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
             }
 
             ClearAllSessions();
+            return;
+        }
+
+        // Lyrics mode: ignore side chips — solo primary + lyrics panel width.
+        if (_lyricsMode)
+        {
+            CancelDemoteDelay();
+            _demoteCommitPending = false;
+            _forcePrimaryKey = null;
+            _forceParkedSideKey = null;
+            RaiseSwapIfNeeded(primary.SessionKey);
+            DesiredWidgetWidth = SoloWidgetWidth + LyricsPanelWidth;
+            RequestParkedDismiss();
+            _primarySessionKey = primary.SessionKey;
+            _media.Focus(primary.SessionKey);
+            ApplyPrimary(primary, keepArtwork);
+            QueueLyricsFetchIfNeeded();
             return;
         }
 
@@ -1578,8 +1706,15 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
             return;
         }
 
-        DesiredWidgetWidth = SoloWidgetWidth;
+        DesiredWidgetWidth = _lyricsMode ? SoloWidgetWidth + LyricsPanelWidth : SoloWidgetWidth;
         RequestParkedDismiss();
+        CancelLyricsFetch();
+        _lyricsLines = Array.Empty<LyricLine>();
+        _lyricsTrackKey = null;
+        LyricsPrevLine = string.Empty;
+        LyricsCurrentLine = string.Empty;
+        LyricsNextLine = string.Empty;
+        LyricsStatus = string.Empty;
         _kindCache.Clear();
         CancelDemoteDelay();
         _demoteCommitPending = false;
@@ -2020,8 +2155,217 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
             }
         }
 
-        PublishTimeline(EstimatePosition());
+        var position = EstimatePosition();
+        PublishTimeline(position);
+        if (_lyricsMode)
+        {
+            UpdateLyricsAt(position);
+        }
     }
+
+    private void QueueLyricsFetchIfNeeded()
+    {
+        if (!_lyricsMode || _disposed)
+        {
+            return;
+        }
+
+        var key = BuildTrackKey(Title, Artist);
+        if (string.IsNullOrWhiteSpace(Title) ||
+            string.Equals(key, _lyricsTrackKey, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _lyricsTrackKey = key;
+        _lyricsLines = Array.Empty<LyricLine>();
+        _lyricsIndex = -1;
+        LyricsPrevLine = string.Empty;
+        LyricsNextLine = string.Empty;
+        LyricsCurrentLine = string.Empty;
+        LyricsStatus = "Ищем текст…";
+        _lyricsLoading = true;
+
+        CancelLyricsFetch();
+        var cts = new CancellationTokenSource();
+        _lyricsCts = cts;
+        var title = Title;
+        var artist = Artist;
+        var duration = _duration;
+        _ = FetchLyricsAsync(title, artist, duration, key, cts.Token);
+    }
+
+    private async Task FetchLyricsAsync(
+        string title,
+        string artist,
+        TimeSpan duration,
+        string trackKey,
+        CancellationToken cancellationToken)
+    {
+        LyricsResult result;
+        try
+        {
+            result = await _lyrics.FetchAsync(title, artist, duration, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch
+        {
+            result = new LyricsResult { Found = false, Lines = Array.Empty<LyricLine>() };
+        }
+
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null)
+        {
+            return;
+        }
+
+        await dispatcher.InvokeAsync(() =>
+        {
+            if (_disposed || cancellationToken.IsCancellationRequested ||
+                !string.Equals(trackKey, _lyricsTrackKey, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            _lyricsLoading = false;
+            if (!result.Found)
+            {
+                _lyricsLines = Array.Empty<LyricLine>();
+                LyricsStatus = "Текст не найден";
+                LyricsCurrentLine = string.Empty;
+                LyricsPrevLine = string.Empty;
+                LyricsNextLine = string.Empty;
+                return;
+            }
+
+            if (result.Instrumental)
+            {
+                _lyricsLines = Array.Empty<LyricLine>();
+                LyricsStatus = "♪ instrumental";
+                LyricsCurrentLine = string.Empty;
+                LyricsPrevLine = string.Empty;
+                LyricsNextLine = string.Empty;
+                return;
+            }
+
+            _lyricsLines = result.Lines;
+            LyricsStatus = string.Empty;
+            UpdateLyricsAt(EstimatePosition());
+        });
+    }
+
+    private void UpdateLyricsAt(TimeSpan position)
+    {
+        if (_lyricsLoading || _lyricsLines.Count == 0)
+        {
+            return;
+        }
+
+        var index = FindLyricIndex(position);
+        if (index == _lyricsIndex)
+        {
+            return;
+        }
+
+        _lyricsIndex = index;
+        LyricsPrevLine = index > 0 ? _lyricsLines[index - 1].Text : string.Empty;
+        LyricsCurrentLine = index >= 0 ? _lyricsLines[index].Text : (_lyricsLines[0].Text);
+        LyricsNextLine = index >= 0 && index + 1 < _lyricsLines.Count
+            ? _lyricsLines[index + 1].Text
+            : string.Empty;
+
+        if (index < 0)
+        {
+            LyricsPrevLine = string.Empty;
+            LyricsCurrentLine = _lyricsLines[0].Text;
+            LyricsNextLine = _lyricsLines.Count > 1 ? _lyricsLines[1].Text : string.Empty;
+        }
+    }
+
+    private int FindLyricIndex(TimeSpan position)
+    {
+        // Small lead so the line flips slightly before the beat feels late.
+        var t = position + TimeSpan.FromMilliseconds(80);
+        var best = -1;
+        for (var i = 0; i < _lyricsLines.Count; i++)
+        {
+            if (_lyricsLines[i].Start <= t)
+            {
+                best = i;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return best;
+    }
+
+    private void CancelLyricsFetch()
+    {
+        try
+        {
+            _lyricsCts?.Cancel();
+        }
+        catch
+        {
+            // ignore
+        }
+
+        _lyricsCts?.Dispose();
+        _lyricsCts = null;
+        _lyricsLoading = false;
+    }
+
+    private static bool LoadLyricsModePreference()
+    {
+        try
+        {
+            var path = LyricsSettingsPath();
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            return string.Equals(
+                File.ReadAllText(path).Trim(),
+                "1",
+                StringComparison.Ordinal);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void SaveLyricsModePreference(bool enabled)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(LyricsSettingsPath());
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            File.WriteAllText(LyricsSettingsPath(), enabled ? "1" : "0");
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
+    private static string LyricsSettingsPath() =>
+        Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "SoundTaskbar",
+            "lyrics_mode");
 
     private TimeSpan EstimatePosition()
     {

@@ -3560,6 +3560,12 @@ public partial class MainWindow : Window
         var iconBrush = new SolidColorBrush(appearance.Foreground);
         PreviousIcon.Foreground = iconBrush;
         NextIcon.Foreground = iconBrush;
+
+        LyricsCurrentText.Foreground = _titleBrush;
+        var dim = appearance.MutedForeground;
+        dim.A = 0x66;
+        LyricsPrevText.Foreground = new SolidColorBrush(dim);
+        LyricsNextText.Foreground = new SolidColorBrush(dim);
     }
 
     private void ApplyMenuAppearance(TaskbarAppearance appearance)
@@ -3584,8 +3590,11 @@ public partial class MainWindow : Window
         Resources["MenuAccentBrush"] = new SolidColorBrush(appearance.ProgressFill);
     }
 
-    private void OnContextMenuOpened(object sender, RoutedEventArgs e) =>
+    private void OnContextMenuOpened(object sender, RoutedEventArgs e)
+    {
         AutostartMenuItem.IsChecked = StartupService.IsEnabled;
+        LyricsMenuItem.IsChecked = _viewModel.IsLyricsMode;
+    }
 
     private void OnAutostartClick(object sender, RoutedEventArgs e)
     {
@@ -3598,6 +3607,12 @@ public partial class MainWindow : Window
         }
 
         AutostartMenuItem.IsChecked = StartupService.IsEnabled;
+    }
+
+    private void OnLyricsClick(object sender, RoutedEventArgs e)
+    {
+        _viewModel.SetLyricsMode(LyricsMenuItem.IsChecked);
+        LyricsMenuItem.IsChecked = _viewModel.IsLyricsMode;
     }
 
     private void OnRestartClick(object sender, RoutedEventArgs e) =>
