@@ -52,7 +52,8 @@ public sealed class TaskbarHostService : IDisposable
         set
         {
             // Sub-pixel threshold: avoid Attach spam during shell width animation.
-            var clamped = Math.Clamp(value, 220, 720);
+            // Lyrics chip + solo primary can exceed the old 720 cap.
+            var clamped = Math.Clamp(value, 220, 1100);
             if (Math.Abs(_desiredWidgetWidthDip - clamped) < 0.25)
             {
                 return;

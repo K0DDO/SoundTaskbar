@@ -616,9 +616,11 @@
                                     VerticalAlignment="Center"
                                     Visibility="{Binding LyricsPanelVisibility}">
                             <Grid x:Name="LyricsHost"
-                                  Width="240"
+                                  Width="{Binding LyricsHostWidth}"
+                                  MinWidth="80"
                                   Margin="0,0,2,0"
-                                  VerticalAlignment="Center">
+                                  VerticalAlignment="Center"
+                                  ClipToBounds="False">
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="*" />
                                     <RowDefinition Height="Auto" />
@@ -630,7 +632,6 @@
                                            FontFamily="Segoe UI Variable Text, Segoe UI"
                                            FontSize="8"
                                            Foreground="#66B8C0CC"
-                                           TextTrimming="CharacterEllipsis"
                                            TextWrapping="NoWrap"
                                            VerticalAlignment="Bottom"
                                            Opacity="0.85" />
@@ -641,7 +642,6 @@
                                            FontSize="11"
                                            FontWeight="SemiBold"
                                            Foreground="#F5F5F5"
-                                           TextTrimming="CharacterEllipsis"
                                            TextWrapping="NoWrap"
                                            Margin="0,1"
                                            VerticalAlignment="Center" />
@@ -651,7 +651,6 @@
                                            FontFamily="Segoe UI Variable Text, Segoe UI"
                                            FontSize="8"
                                            Foreground="#66B8C0CC"
-                                           TextTrimming="CharacterEllipsis"
                                            TextWrapping="NoWrap"
                                            VerticalAlignment="Top"
                                            Opacity="0.85" />

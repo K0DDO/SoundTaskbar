@@ -113,8 +113,11 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
     /// <summary>ParkedDivider width 2.5 + margins 8+6.</summary>
     public const double PausePlayDividerChrome = 16.5;
 
-    /// <summary>Extra shell width for left lyrics chip + divider chrome.</summary>
-    public const double LyricsPanelWidth = 240 + PausePlayDividerChrome;
+    /// <summary>Default / min host width for the left lyrics chip.</summary>
+    public const double LyricsHostMinWidth = 80;
+
+    /// <summary>Cap so a long line cannot steal the whole taskbar.</summary>
+    public const double LyricsHostMaxWidth = 420;
 
     private double _desiredWidgetWidth = SoloWidgetWidth;
     /// <summary>Next plan should keep this key on the side (divider swap).</summary>
@@ -168,6 +171,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
     private string? _lyricsTrackKey;
     private CancellationTokenSource? _lyricsCts;
     private bool _lyricsLoading;
+    private double _lyricsHostWidth = 160;
 
     public const double MeterHeight = 24;
     private const double SeekAnimSeconds = 0.3;
@@ -328,7 +332,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
         if (parkedMeasuredWidth is null || parkedMeasuredWidth < 1 || !ShowParkedRail)
         {
             DesiredWidgetWidth = _lyricsMode
-                ? SoloWidgetWidth + LyricsPanelWidth
+                ? SoloWidgetWidth + LyricsRailWidth
                 : SoloWidgetWidth;
             return;
         }
@@ -464,10 +468,36 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
     public Visibility LyricsPanelVisibility =>
         IsLyricsMode ? Visibility.Visible : Visibility.Collapsed;
 
+    /// <summary>Width of the text block (grows with the longest visible line).</summary>
+    public double LyricsHostWidth
+    {
+        get => _lyricsHostWidth;
+        private set
+        {
+            if (SetField(ref _lyricsHostWidth, value))
+            {
+                OnPropertyChanged(nameof(LyricsRailWidth));
+                if (_lyricsMode)
+                {
+                    DesiredWidgetWidth = SoloWidgetWidth + LyricsRailWidth;
+                }
+            }
+        }
+    }
+
+    /// <summary>Lyrics host + divider chrome — left rail like a pause+play chip.</summary>
+    public double LyricsRailWidth => LyricsHostWidth + PausePlayDividerChrome;
+
     public string LyricsPrevLine
     {
         get => _lyricsPrev;
-        private set => SetField(ref _lyricsPrev, value);
+        private set
+        {
+            if (SetField(ref _lyricsPrev, value))
+            {
+                RefreshLyricsHostWidth();
+            }
+        }
     }
 
     public string LyricsCurrentLine
@@ -478,6 +508,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
             if (SetField(ref _lyricsCurrent, value))
             {
                 OnPropertyChanged(nameof(LyricsDisplayCurrent));
+                RefreshLyricsHostWidth();
             }
         }
     }
@@ -485,7 +516,13 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
     public string LyricsNextLine
     {
         get => _lyricsNext;
-        private set => SetField(ref _lyricsNext, value);
+        private set
+        {
+            if (SetField(ref _lyricsNext, value))
+            {
+                RefreshLyricsHostWidth();
+            }
+        }
     }
 
     /// <summary>Shown as current line while loading / missing / instrumental.</summary>
@@ -497,6 +534,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
             if (SetField(ref _lyricsStatus, value))
             {
                 OnPropertyChanged(nameof(LyricsDisplayCurrent));
+                RefreshLyricsHostWidth();
             }
         }
     }
@@ -518,7 +556,8 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
             CancelDemoteDelay();
             _demoteCommitPending = false;
             RequestParkedDismiss();
-            DesiredWidgetWidth = SoloWidgetWidth + LyricsPanelWidth;
+            RefreshLyricsHostWidth();
+            DesiredWidgetWidth = SoloWidgetWidth + LyricsRailWidth;
             _lyricsTrackKey = null;
             _ = RefreshAsync(full: true);
         }
@@ -534,6 +573,22 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
             DesiredWidgetWidth = SoloWidgetWidth;
             _ = RefreshAsync(full: true);
         }
+    }
+
+    private void RefreshLyricsHostWidth()
+    {
+        if (!_lyricsMode)
+        {
+            return;
+        }
+
+        var prev = TextMeasure.Width(LyricsPrevLine, fontSize: 8, FontWeights.Normal);
+        var cur = TextMeasure.Width(LyricsDisplayCurrent, fontSize: 11, FontWeights.SemiBold);
+        var next = TextMeasure.Width(LyricsNextLine, fontSize: 8, FontWeights.Normal);
+        LyricsHostWidth = Math.Clamp(
+            Math.Ceiling(Math.Max(prev, Math.Max(cur, next))) + 6,
+            LyricsHostMinWidth,
+            LyricsHostMaxWidth);
     }
 
     public bool CanSkipNext
@@ -1022,7 +1077,8 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
             _forcePrimaryKey = null;
             _forceParkedSideKey = null;
             RaiseSwapIfNeeded(primary.SessionKey);
-            DesiredWidgetWidth = SoloWidgetWidth + LyricsPanelWidth;
+            // Keep full solo primary (art + title) — lyrics only add a left chip rail.
+            DesiredWidgetWidth = SoloWidgetWidth + LyricsRailWidth;
             RequestParkedDismiss();
             _primarySessionKey = primary.SessionKey;
             _media.Focus(primary.SessionKey);
@@ -1706,7 +1762,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
             return;
         }
 
-        DesiredWidgetWidth = _lyricsMode ? SoloWidgetWidth + LyricsPanelWidth : SoloWidgetWidth;
+        DesiredWidgetWidth = _lyricsMode ? SoloWidgetWidth + LyricsRailWidth : SoloWidgetWidth;
         RequestParkedDismiss();
         CancelLyricsFetch();
         _lyricsLines = Array.Empty<LyricLine>();
