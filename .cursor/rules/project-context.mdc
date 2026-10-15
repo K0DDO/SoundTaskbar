@@ -11,3 +11,9 @@ alwaysApply: true
    Example: `add smtc session reader skeleton`
 4. Keep scope tight to the latest user request.
 5. Product goal: taskbar media controls for music/video — artwork, title, prev/play/next, duration, per-source volume.
+6. Render at most two media blocks; call them `chip` (left and right slots).
+7. Only `WidgetStatePlanner` may select the visible layout.
+8. Only `TransitionCoordinator` may start structural/block animations.
+9. Mode and event handlers must compose shared transition primitives; never reimplement an animation.
+10. Same-playback chip swap uses the shared cube transition. Different-playback relocation uses hide → commit → show.
+11. Structural transitions are strictly sequential. While one runs, coalesce updates into the latest desired state.

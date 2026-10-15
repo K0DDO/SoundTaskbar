@@ -1,227 +1,191 @@
+using System;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using SoundTaskbar.Native;
+using Windows.UI;
+using Windows.UI.ViewManagement;
 
 namespace SoundTaskbar.Services;
 
-public sealed class TaskbarAppearance : IEquatable<TaskbarAppearance>
-{
-    public required Color Foreground { get; init; }
-    public required Color MutedForeground { get; init; }
-    public required Color ProgressTrack { get; init; }
-    public required Color ProgressFill { get; init; }
-    public required bool IsLight { get; init; }
-    /// <summary>Sampled tray/taskbar pixel for edge scrims (transparent bar / wallpaper).</summary>
-    public Color? TraySample { get; init; }
-
-    public bool Equals(TaskbarAppearance? other) =>
-        other is not null &&
-        Foreground == other.Foreground &&
-        MutedForeground == other.MutedForeground &&
-        ProgressTrack == other.ProgressTrack &&
-        ProgressFill == other.ProgressFill &&
-        IsLight == other.IsLight &&
-        TraySample == other.TraySample;
-
-    public override bool Equals(object? obj) => Equals(obj as TaskbarAppearance);
-
-    public override int GetHashCode() =>
-        HashCode.Combine(Foreground, MutedForeground, ProgressTrack, ProgressFill, IsLight, TraySample);
-}
-
-/// <summary>
-/// Panel stays fully transparent so TranslucentTB / system taskbar color shows through.
-/// Only foreground contrast is adapted from a tray sample.
-/// </summary>
 public sealed class TaskbarAppearanceService : IDisposable
 {
-    private readonly DispatcherTimer _timer;
-    private readonly Window _window;
-    private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new();
-    private bool _disposed;
-    private TaskbarAppearance? _last;
+	private readonly DispatcherTimer _timer;
 
-    public TaskbarAppearanceService(Window window)
-    {
-        _window = window;
-        // Theme changes also come from UserPreferenceChanged; poll is for TranslucentTB / wallpaper.
-        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
-        _timer.Tick += (_, _) => Refresh();
-        SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
-    }
+	private readonly Window _window;
 
-    public event EventHandler<TaskbarAppearance>? Changed;
+	private readonly UISettings _uiSettings = new UISettings();
 
-    public TaskbarAppearance Current { get; private set; } = Create(isLight: false);
+	private bool _disposed;
 
-    public void Start()
-    {
-        Refresh(force: true);
-        _timer.Start();
-    }
+	private TaskbarAppearance? _last;
 
-    public void Dispose()
-    {
-        if (_disposed)
-        {
-            return;
-        }
+	public TaskbarAppearance Current { get; private set; } = Create(isLight: false);
 
-        _disposed = true;
-        _timer.Stop();
-        SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
-    }
+	public event EventHandler<TaskbarAppearance>? Changed;
 
-    private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e) =>
-        _window.Dispatcher.BeginInvoke(() => Refresh(force: true));
+	public TaskbarAppearanceService(Window window)
+	{
+		//IL_0039: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0058: Expected Obj, but got Unknown
+		_window = window;
+		_timer = new DispatcherTimer
+		{
+			Interval = TimeSpan.FromMilliseconds(1500.0)
+		};
+		_timer.Tick += (object? _, EventArgs _) =>
+		{
+			Refresh();
+		};
+		SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+	}
 
-    private void Refresh(bool force = false)
-    {
-        if (_disposed)
-        {
-            return;
-        }
+	public void Start()
+	{
+		Refresh(force: true);
+		_timer.Start();
+	}
 
-        var appearance = Detect();
-        if (!force && _last is not null && _last.Equals(appearance))
-        {
-            return;
-        }
+	public void Dispose()
+	{
+		if (!_disposed)
+		{
+			_disposed = true;
+			_timer.Stop();
+			SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+		}
+	}
 
-        _last = appearance;
-        Current = appearance;
-        Changed?.Invoke(this, appearance);
-    }
+	private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+	{
+		((DispatcherObject)_window).Dispatcher.BeginInvoke((Delegate)(Action)(() =>
+		{
+			Refresh(force: true);
+		}), Array.Empty<object>());
+	}
 
-    private TaskbarAppearance Detect()
-    {
-        var sample = SampleTrayColor();
-        var isLight = sample is not null
-            ? PerceivedBrightness(sample.Value) > 160
-            : IsLightTaskbar();
-        return Create(isLight, GetAccentColor(isLight), sample);
-    }
+	private void Refresh(bool force = false)
+	{
+		if (!_disposed)
+		{
+			TaskbarAppearance taskbarAppearance = Detect();
+			if (force || _last == null || !_last.Equals(taskbarAppearance))
+			{
+				_last = taskbarAppearance;
+				Current = taskbarAppearance;
+				Changed?.Invoke(this, taskbarAppearance);
+			}
+		}
+	}
 
-    private static TaskbarAppearance Create(bool isLight, Color? accent = null, Color? traySample = null)
-    {
-        var fill = accent ?? Color.FromRgb(0x00, 0x78, 0xD4);
-        return new TaskbarAppearance
-        {
-            Foreground = isLight ? Color.FromRgb(0x1A, 0x1A, 0x1A) : Color.FromRgb(0xF5, 0xF5, 0xF5),
-            MutedForeground = isLight ? Color.FromRgb(0x4A, 0x4A, 0x4A) : Color.FromRgb(0xC8, 0xCD, 0xD6),
-            ProgressTrack = isLight ? Color.FromArgb(0x55, 0x00, 0x00, 0x00) : Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF),
-            ProgressFill = fill,
-            IsLight = isLight,
-            TraySample = traySample
-        };
-    }
+	private TaskbarAppearance Detect()
+	{
+		System.Windows.Media.Color? traySample = SampleTrayColor();
+		bool isLight = (traySample.HasValue ? (PerceivedBrightness(traySample.Value) > 160.0) : IsLightTaskbar());
+		return Create(isLight, GetAccentColor(isLight), traySample);
+	}
 
-    private Color GetAccentColor(bool isLight)
-    {
-        try
-        {
-            // Contrast-tuned accent shade for the current taskbar theme.
-            var accent = _uiSettings.GetColorValue(
-                isLight
-                    ? Windows.UI.ViewManagement.UIColorType.AccentDark1
-                    : Windows.UI.ViewManagement.UIColorType.AccentLight2);
-            if (accent.A == 0)
-            {
-                accent = _uiSettings.GetColorValue(Windows.UI.ViewManagement.UIColorType.Accent);
-            }
+	private static TaskbarAppearance Create(bool isLight, System.Windows.Media.Color? accent = null, System.Windows.Media.Color? traySample = null)
+	{
+		System.Windows.Media.Color progressFill = accent ?? System.Windows.Media.Color.FromRgb(0, 120, 212);
+		return new TaskbarAppearance
+		{
+			Foreground = (isLight ? System.Windows.Media.Color.FromRgb(26, 26, 26) : System.Windows.Media.Color.FromRgb(245, 245, 245)),
+			MutedForeground = (isLight ? System.Windows.Media.Color.FromRgb(74, 74, 74) : System.Windows.Media.Color.FromRgb(200, 205, 214)),
+			ProgressTrack = (isLight ? System.Windows.Media.Color.FromArgb(85, 0, 0, 0) : System.Windows.Media.Color.FromArgb(85, byte.MaxValue, byte.MaxValue, byte.MaxValue)),
+			ProgressFill = progressFill,
+			IsLight = isLight,
+			TraySample = traySample
+		};
+	}
 
-            return Color.FromArgb(accent.A, accent.R, accent.G, accent.B);
-        }
-        catch
-        {
-            // fall through to registry
-        }
+	private System.Windows.Media.Color GetAccentColor(bool isLight)
+	{
+		try
+		{
+			Windows.UI.Color colorValue = _uiSettings.GetColorValue(isLight ? UIColorType.AccentDark1 : UIColorType.AccentLight2);
+			if (colorValue.A == 0)
+			{
+				colorValue = _uiSettings.GetColorValue(UIColorType.Accent);
+			}
+			return System.Windows.Media.Color.FromArgb(colorValue.A, colorValue.R, colorValue.G, colorValue.B);
+		}
+		catch
+		{
+		}
+		try
+		{
+			using RegistryKey registryKey = Registry.CurrentUser.OpenSubKey("Software\\Microsoft\\Windows\\DWM");
+			if (registryKey?.GetValue("AccentColor") is int num)
+			{
+				return System.Windows.Media.Color.FromRgb((byte)(num & 0xFF), (byte)((num >> 8) & 0xFF), (byte)((num >> 16) & 0xFF));
+			}
+		}
+		catch
+		{
+		}
+		return System.Windows.Media.Color.FromRgb(0, 120, 212);
+	}
 
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\DWM");
-            if (key?.GetValue("AccentColor") is int abgr)
-            {
-                return Color.FromRgb(
-                    (byte)(abgr & 0xFF),
-                    (byte)((abgr >> 8) & 0xFF),
-                    (byte)((abgr >> 16) & 0xFF));
-            }
-        }
-        catch
-        {
-            // ignore
-        }
+	private static System.Windows.Media.Color? SampleTrayColor()
+	{
+		nint num = NativeMethods.FindWindow("Shell_TrayWnd", null);
+		if (num == IntPtr.Zero)
+		{
+			return null;
+		}
+		nint num2 = NativeMethods.FindWindowEx(num, IntPtr.Zero, "TrayNotifyWnd", null);
+		if (num2 == IntPtr.Zero || !NativeMethods.GetWindowRect(num2, out var lpRect) || lpRect.Width < 8)
+		{
+			if (!NativeMethods.GetWindowRect(num, out var lpRect2))
+			{
+				return null;
+			}
+			return SampleScreenColor(lpRect2.Left + 16, lpRect2.Top + Math.Max(2, lpRect2.Height / 2));
+		}
+		int y = lpRect.Top + Math.Max(2, lpRect.Height / 2);
+		return SampleScreenColor(lpRect.Left + 8, y);
+	}
 
-        return Color.FromRgb(0x00, 0x78, 0xD4);
-    }
+	private static System.Windows.Media.Color? SampleScreenColor(int x, int y)
+	{
+		nint dC = NativeMethods.GetDC(IntPtr.Zero);
+		if (dC == IntPtr.Zero)
+		{
+			return null;
+		}
+		try
+		{
+			int pixel = NativeMethods.GetPixel(dC, x, y);
+			if (pixel == -1)
+			{
+				return null;
+			}
+			return System.Windows.Media.Color.FromRgb((byte)(pixel & 0xFF), (byte)((pixel >> 8) & 0xFF), (byte)((pixel >> 16) & 0xFF));
+		}
+		finally
+		{
+			NativeMethods.ReleaseDC(IntPtr.Zero, dC);
+		}
+	}
 
-    private static Color? SampleTrayColor()
-    {
-        var taskbar = NativeMethods.FindWindow("Shell_TrayWnd", null);
-        if (taskbar == IntPtr.Zero)
-        {
-            return null;
-        }
+	private static double PerceivedBrightness(System.Windows.Media.Color c)
+	{
+		return 0.299 * (double)(int)c.R + 0.587 * (double)(int)c.G + 0.114 * (double)(int)c.B;
+	}
 
-        var tray = NativeMethods.FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
-        if (tray == IntPtr.Zero || !NativeMethods.GetWindowRect(tray, out var trayRect) || trayRect.Width < 8)
-        {
-            if (!NativeMethods.GetWindowRect(taskbar, out var bar))
-            {
-                return null;
-            }
-
-            return SampleScreenColor(bar.Left + 16, bar.Top + Math.Max(2, bar.Height / 2));
-        }
-
-        var y = trayRect.Top + Math.Max(2, trayRect.Height / 2);
-        return SampleScreenColor(trayRect.Left + 8, y);
-    }
-
-    private static Color? SampleScreenColor(int x, int y)
-    {
-        var hdc = NativeMethods.GetDC(IntPtr.Zero);
-        if (hdc == IntPtr.Zero)
-        {
-            return null;
-        }
-
-        try
-        {
-            var pixel = NativeMethods.GetPixel(hdc, x, y);
-            if (pixel == unchecked((int)0xFFFFFFFF))
-            {
-                return null;
-            }
-
-            return Color.FromRgb(
-                (byte)(pixel & 0xFF),
-                (byte)((pixel >> 8) & 0xFF),
-                (byte)((pixel >> 16) & 0xFF));
-        }
-        finally
-        {
-            NativeMethods.ReleaseDC(IntPtr.Zero, hdc);
-        }
-    }
-
-    private static double PerceivedBrightness(Color c) =>
-        (0.299 * c.R) + (0.587 * c.G) + (0.114 * c.B);
-
-    private static bool IsLightTaskbar()
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-            var system = key?.GetValue("SystemUsesLightTheme");
-            return system is int s && s != 0;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+	private static bool IsLightTaskbar()
+	{
+		try
+		{
+			using RegistryKey registryKey = Registry.CurrentUser.OpenSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+			return registryKey?.GetValue("SystemUsesLightTheme") is int num && num != 0;
+		}
+		catch
+		{
+			return false;
+		}
+	}
 }

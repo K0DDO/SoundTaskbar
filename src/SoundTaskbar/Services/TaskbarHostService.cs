@@ -1,103 +1,107 @@
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using SoundTaskbar.Native;
 
 namespace SoundTaskbar.Services;
 
-public readonly record struct TaskbarLayout(
-    double DpiScale,
-    double WindowWidth,
-    double WindowHeight,
-    double WidgetLeft,
-    double WidgetWidth,
-    double TrayWidth);
-
-/// <summary>
-/// FluentFlyout-style host: child of Shell_TrayWnd sized to the full taskbar,
-/// clipped with SetWindowRgn to the widget band. Survives Win+D and stays visible
-/// on Win11 where a small child window is covered by the XAML taskbar layer.
-/// </summary>
 public sealed class TaskbarHostService : IDisposable
 {
     private readonly Window _window;
     private readonly DispatcherTimer _timer;
-    private IntPtr _hwnd;
+
+    private nint _hwnd;
     private bool _hooked;
     private bool _disposed;
+
     private int _lastWidth = int.MinValue;
     private int _lastHeight = int.MinValue;
     private int _lastRegionLeft = int.MinValue;
     private int _lastRegionWidth = int.MinValue;
     private int _lastRevealWidth = int.MinValue;
-    private double _desiredWidgetWidthDip = 310;
-    private double _revealFraction = 1;
-    private IntPtr _taskbar;
-    private IntPtr _tray;
 
-    public TaskbarHostService(Window window)
-    {
-        _window = window;
-        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
-        _timer.Tick += (_, _) => AttachAndPosition();
-        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
-    }
+    private double _desiredWidgetWidthDip = 310.0;
+    private double _revealFraction = 1.0;
 
-    public event EventHandler<TaskbarLayout>? LayoutChanged;
+    private nint _taskbar;
+    private nint _tray;
+
+    // Coalesce many DesiredWidgetWidthDip/RevealFraction writes into one Position per frame.
+    private bool _regionDirty;
+    private bool _renderHooked;
+
+    // Skip Win32 geometry queries while animating width/reveal.
+    private bool _geometryCached;
+    private long _geometryCacheTick;
+    private double _cachedDpiScale = 1.0;
+    private NativeMethods.RECT _cachedTaskbarRect;
+    private NativeMethods.RECT _cachedTrayRect;
+    private NativeMethods.POINT _cachedTaskbarClient;
+    private const int GeometryCacheMs = 120;
 
     public double DesiredWidgetWidthDip
     {
         get => _desiredWidgetWidthDip;
         set
         {
-            // Sub-pixel threshold: avoid Attach spam during shell width animation.
-            // Lyrics chip + solo primary can exceed the old 720 cap.
-            var clamped = Math.Clamp(value, 220, 1100);
-            if (Math.Abs(_desiredWidgetWidthDip - clamped) < 0.25)
+            var next = Math.Clamp(value, 220.0, 1100.0);
+            if (Math.Abs(_desiredWidgetWidthDip - next) < 0.25)
             {
                 return;
             }
 
-            _desiredWidgetWidthDip = clamped;
-            UpdateRegion();
+            _desiredWidgetWidthDip = next;
+            ScheduleRegionUpdate();
         }
     }
 
-    /// <summary>
-    /// 0 = fully hidden (empty region), 1 = whole widget band. The visible band is
-    /// anchored at the tray edge so hide/show wipes toward the tray; layout is untouched.
-    /// </summary>
     public double RevealFraction
     {
         get => _revealFraction;
         set
         {
-            var clamped = Math.Clamp(value, 0, 1);
-            if (Math.Abs(_revealFraction - clamped) < 0.0005)
+            var next = Math.Clamp(value, 0.0, 1.0);
+            if (Math.Abs(_revealFraction - next) < 0.0005)
             {
                 return;
             }
 
-            _revealFraction = clamped;
-            UpdateRegion();
+            _revealFraction = next;
+            ScheduleRegionUpdate();
         }
     }
 
-    /// <summary>Re-apply region after a morph ends (same as AttachAndPosition).</summary>
-    public void FlushRegion() => AttachAndPosition();
+    public event EventHandler<TaskbarLayout>? LayoutChanged;
+
+    public TaskbarHostService(Window window)
+    {
+        _window = window;
+        _timer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(800)
+        };
+        _timer.Tick += (_, _) => AttachAndPosition(forceGeometry: true);
+        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+    }
+
+    public void FlushRegion()
+    {
+        CancelScheduledRegionUpdate();
+        AttachAndPosition(forceGeometry: true);
+    }
 
     public void Start()
     {
         _hwnd = new WindowInteropHelper(_window).EnsureHandle();
-
-        if (!_hooked && PresentationSource.FromVisual(_window) is HwndSource source)
+        if (!_hooked && PresentationSource.FromVisual(_window) is HwndSource hwndSource)
         {
-            source.AddHook(WndProc);
+            hwndSource.AddHook(WndProc);
             _hooked = true;
         }
 
-        AttachAndPosition();
+        AttachAndPosition(forceGeometry: true);
         NativeMethods.ShowWindow(_hwnd, NativeMethods.SW_SHOWNOACTIVATE);
         _timer.Start();
     }
@@ -110,12 +114,14 @@ public sealed class TaskbarHostService : IDisposable
         }
 
         _disposed = true;
+        CancelScheduledRegionUpdate();
         _timer.Stop();
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        _geometryCached = false;
 
         if (_hwnd != IntPtr.Zero && NativeMethods.IsWindow(_hwnd))
         {
-            NativeMethods.SetWindowRgn(_hwnd, IntPtr.Zero, true);
+            NativeMethods.SetWindowRgn(_hwnd, IntPtr.Zero, bRedraw: true);
             NativeMethods.SetParent(_hwnd, IntPtr.Zero);
             var style = NativeMethods.GetWindowLong(_hwnd, NativeMethods.GWL_STYLE);
             style = (style & ~NativeMethods.WS_CHILD) | NativeMethods.WS_POPUP;
@@ -123,10 +129,55 @@ public sealed class TaskbarHostService : IDisposable
         }
     }
 
-    private void OnDisplaySettingsChanged(object? sender, EventArgs e) =>
-        _window.Dispatcher.BeginInvoke(AttachAndPosition);
+    private void ScheduleRegionUpdate()
+    {
+        if (_disposed)
+        {
+            return;
+        }
 
-    private void AttachAndPosition()
+        _regionDirty = true;
+        if (_renderHooked)
+        {
+            return;
+        }
+
+        _renderHooked = true;
+        CompositionTarget.Rendering += OnCompositionRendering;
+    }
+
+    private void CancelScheduledRegionUpdate()
+    {
+        _regionDirty = false;
+        if (!_renderHooked)
+        {
+            return;
+        }
+
+        CompositionTarget.Rendering -= OnCompositionRendering;
+        _renderHooked = false;
+    }
+
+    private void OnCompositionRendering(object? sender, EventArgs e)
+    {
+        CompositionTarget.Rendering -= OnCompositionRendering;
+        _renderHooked = false;
+        if (!_regionDirty || _disposed)
+        {
+            return;
+        }
+
+        _regionDirty = false;
+        UpdateRegion(forceGeometry: false);
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        _geometryCached = false;
+        _window.Dispatcher.BeginInvoke(new Action(() => AttachAndPosition(forceGeometry: true)));
+    }
+
+    private void AttachAndPosition(bool forceGeometry)
     {
         if (_disposed || _hwnd == IntPtr.Zero || !NativeMethods.IsWindow(_hwnd))
         {
@@ -139,150 +190,189 @@ public sealed class TaskbarHostService : IDisposable
             return;
         }
 
-        // SetWindowLong always sends WM_STYLECHANGING/CHANGED ? only write on real change.
-        var oldStyle = NativeMethods.GetWindowLong(_hwnd, NativeMethods.GWL_STYLE);
-        var style = (oldStyle & ~NativeMethods.WS_POPUP & ~NativeMethods.WS_CAPTION & ~NativeMethods.WS_THICKFRAME & ~NativeMethods.WS_SYSMENU)
-                    | NativeMethods.WS_CHILD
-                    | NativeMethods.WS_VISIBLE;
-        if (style != oldStyle)
+        var style = NativeMethods.GetWindowLong(_hwnd, NativeMethods.GWL_STYLE);
+        var wantStyle = (style & 0x7FFFFFFF & ~0x00C00000 & ~0x00040000 & ~0x00080000)
+                        | NativeMethods.WS_CHILD
+                        | NativeMethods.WS_VISIBLE;
+        if (wantStyle != style)
         {
-            NativeMethods.SetWindowLong(_hwnd, NativeMethods.GWL_STYLE, style);
+            NativeMethods.SetWindowLong(_hwnd, NativeMethods.GWL_STYLE, wantStyle);
         }
 
-        var oldEx = NativeMethods.GetWindowLong(_hwnd, NativeMethods.GWL_EXSTYLE);
-        var ex = oldEx | NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOOLWINDOW;
-        if (ex != oldEx)
+        var ex = NativeMethods.GetWindowLong(_hwnd, NativeMethods.GWL_EXSTYLE);
+        var wantEx = ex | NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOOLWINDOW;
+        if (wantEx != ex)
         {
-            NativeMethods.SetWindowLong(_hwnd, NativeMethods.GWL_EXSTYLE, ex);
+            NativeMethods.SetWindowLong(_hwnd, NativeMethods.GWL_EXSTYLE, wantEx);
         }
 
         if (NativeMethods.GetParent(_hwnd) != taskbar)
         {
             NativeMethods.SetParent(_hwnd, taskbar);
+            _geometryCached = false;
         }
 
         _taskbar = taskbar;
         _tray = NativeMethods.FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
-        Position(taskbar, _tray);
+        Position(_taskbar, _tray, forceGeometry);
     }
 
-    /// <summary>Per-frame path for width / reveal tweens: geometry + region only.</summary>
-    private void UpdateRegion()
+    private void UpdateRegion(bool forceGeometry)
     {
         if (_disposed || _hwnd == IntPtr.Zero)
         {
             return;
         }
 
-        if (_taskbar == IntPtr.Zero || !NativeMethods.IsWindow(_taskbar) || NativeMethods.GetParent(_hwnd) != _taskbar)
+        if (_taskbar == IntPtr.Zero
+            || !NativeMethods.IsWindow(_taskbar)
+            || NativeMethods.GetParent(_hwnd) != _taskbar)
         {
-            AttachAndPosition();
+            AttachAndPosition(forceGeometry: true);
             return;
         }
 
-        Position(_taskbar, _tray);
+        Position(_taskbar, _tray, forceGeometry);
     }
 
-    private void Position(IntPtr taskbar, IntPtr tray)
+    private void Position(nint taskbar, nint tray, bool forceGeometry)
     {
-        if (!NativeMethods.GetWindowRect(taskbar, out var taskbarRect))
-        {
-            return;
-        }
+        var now = Environment.TickCount64;
+        var cacheFresh = _geometryCached
+                         && !forceGeometry
+                         && now - _geometryCacheTick < GeometryCacheMs;
 
-        var dpi = NativeMethods.GetDpiForWindow(taskbar);
-        var scale = dpi <= 0 ? 1.0 : dpi / 96.0;
-
+        NativeMethods.RECT taskbarRect;
         NativeMethods.RECT trayRect;
-        if (tray == IntPtr.Zero || !NativeMethods.GetWindowRect(tray, out trayRect))
+        double dpiScale;
+        NativeMethods.POINT taskbarClient;
+
+        if (cacheFresh)
         {
-            trayRect = taskbarRect;
-            trayRect.Left = taskbarRect.Right - Scale(160, scale);
+            taskbarRect = _cachedTaskbarRect;
+            trayRect = _cachedTrayRect;
+            dpiScale = _cachedDpiScale;
+            taskbarClient = _cachedTaskbarClient;
+        }
+        else
+        {
+            if (!NativeMethods.GetWindowRect(taskbar, out taskbarRect))
+            {
+                return;
+            }
+
+            var dpi = NativeMethods.GetDpiForWindow(taskbar);
+            dpiScale = dpi == 0 ? 1.0 : dpi / 96.0;
+            if (tray == IntPtr.Zero || !NativeMethods.GetWindowRect(tray, out trayRect))
+            {
+                trayRect = taskbarRect;
+                trayRect.Left = taskbarRect.Right - Scale(160, dpiScale);
+            }
+
+            taskbarClient = new NativeMethods.POINT
+            {
+                X = taskbarRect.Left,
+                Y = taskbarRect.Top
+            };
+            NativeMethods.ScreenToClient(taskbar, ref taskbarClient);
+
+            _cachedTaskbarRect = taskbarRect;
+            _cachedTrayRect = trayRect;
+            _cachedDpiScale = dpiScale;
+            _cachedTaskbarClient = taskbarClient;
+            _geometryCacheTick = now;
+            _geometryCached = true;
         }
 
-        var gap = (int)Math.Round(6 * scale);
-        var desiredWidgetWidth = (int)Math.Round(_desiredWidgetWidthDip * scale);
-
-        var barWidth = taskbarRect.Width;
-        var barHeight = taskbarRect.Height;
-        var isHorizontal = barWidth >= barHeight;
-        if (!isHorizontal)
+        var gap = (int)Math.Round(6.0 * dpiScale);
+        var wantPx = (int)Math.Round(_desiredWidgetWidthDip * dpiScale);
+        var width = taskbarRect.Width;
+        var height = taskbarRect.Height;
+        if (width < height)
         {
-            desiredWidgetWidth = barWidth;
+            wantPx = width;
         }
 
-        var available = Math.Max(Scale(180, scale), trayRect.Left - taskbarRect.Left - gap * 2);
-        var widgetWidth = Math.Clamp(desiredWidgetWidth, Scale(180, scale), available);
-        var widgetScreenLeft = trayRect.Left - gap - widgetWidth;
-        if (widgetScreenLeft < taskbarRect.Left + gap)
+        var maxPx = Math.Max(Scale(180, dpiScale), trayRect.Left - taskbarRect.Left - gap * 2);
+        var regionWidth = Math.Clamp(wantPx, Scale(180, dpiScale), maxPx);
+        var regionScreenLeft = trayRect.Left - gap - regionWidth;
+        if (regionScreenLeft < taskbarRect.Left + gap)
         {
-            widgetScreenLeft = taskbarRect.Left + gap;
+            regionScreenLeft = taskbarRect.Left + gap;
         }
 
-        var topLeft = new NativeMethods.POINT { X = taskbarRect.Left, Y = taskbarRect.Top };
-        NativeMethods.ScreenToClient(taskbar, ref topLeft);
-
-        var widgetPoint = new NativeMethods.POINT { X = widgetScreenLeft, Y = taskbarRect.Top };
-        NativeMethods.ScreenToClient(taskbar, ref widgetPoint);
+        var regionClient = new NativeMethods.POINT
+        {
+            X = regionScreenLeft,
+            Y = taskbarRect.Top
+        };
+        // Screen→client for region left only needs X; reuse cached taskbar Y base when possible.
+        if (cacheFresh)
+        {
+            // taskbar client origin is cached; convert screen X relative to taskbar screen left.
+            regionClient.X = taskbarClient.X + (regionScreenLeft - taskbarRect.Left);
+            regionClient.Y = taskbarClient.Y;
+        }
+        else
+        {
+            NativeMethods.ScreenToClient(taskbar, ref regionClient);
+        }
 
         var trayWidthPx = Math.Max(0, taskbarRect.Right - trayRect.Left);
-
-        var barChanged = barWidth != _lastWidth || barHeight != _lastHeight;
-        var regionChanged = widgetPoint.X != _lastRegionLeft || widgetWidth != _lastRegionWidth;
-        var revealWidth = (int)Math.Round(widgetWidth * _revealFraction);
+        var sizeChanged = width != _lastWidth || height != _lastHeight;
+        var regionChanged = regionClient.X != _lastRegionLeft || regionWidth != _lastRegionWidth;
+        var revealWidth = (int)Math.Round(regionWidth * _revealFraction);
         var revealChanged = revealWidth != _lastRevealWidth;
 
-        // SetWindowPos only when the taskbar bar itself moves/resizes — not every shell-width frame.
-        if (barChanged || _lastWidth == int.MinValue)
+        if (sizeChanged || _lastWidth == int.MinValue)
         {
+            // Same flags as before: NOACTIVATE | FRAMECHANGED | SHOWWINDOW | ASYNCWINDOWPOS.
             NativeMethods.SetWindowPos(
                 _hwnd,
                 NativeMethods.HWND_TOP,
-                topLeft.X,
-                topLeft.Y,
-                barWidth,
-                barHeight,
-                NativeMethods.SWP_NOACTIVATE |
-                NativeMethods.SWP_SHOWWINDOW |
-                NativeMethods.SWP_FRAMECHANGED |
-                NativeMethods.SWP_ASYNCWINDOWPOS);
+                taskbarClient.X,
+                taskbarClient.Y,
+                width,
+                height,
+                NativeMethods.SWP_NOACTIVATE
+                | NativeMethods.SWP_FRAMECHANGED
+                | NativeMethods.SWP_SHOWWINDOW
+                | NativeMethods.SWP_ASYNCWINDOWPOS);
         }
 
-        if (!regionChanged && !barChanged && !revealChanged)
+        if (!regionChanged && !sizeChanged && !revealChanged)
         {
             return;
         }
 
-        _lastRegionLeft = widgetPoint.X;
-        _lastRegionWidth = widgetWidth;
+        _lastRegionLeft = regionClient.X;
+        _lastRegionWidth = regionWidth;
         _lastRevealWidth = revealWidth;
-        _lastWidth = barWidth;
-        _lastHeight = barHeight;
+        _lastWidth = width;
+        _lastHeight = height;
 
-        var regionRight = widgetPoint.X + widgetWidth;
-        var region = revealWidth <= 0
+        var regionRight = regionClient.X + regionWidth;
+        var rgn = revealWidth <= 0
             ? NativeMethods.CreateRectRgn(0, 0, 0, 0)
-            : NativeMethods.CreateRectRgn(regionRight - revealWidth, 0, regionRight, barHeight);
-        if (region != IntPtr.Zero)
+            : NativeMethods.CreateRectRgn(regionRight - revealWidth, 0, regionRight, height);
+
+        if (rgn != IntPtr.Zero && NativeMethods.SetWindowRgn(_hwnd, rgn, bRedraw: true) == 0)
         {
-            if (NativeMethods.SetWindowRgn(_hwnd, region, true) == 0)
-            {
-                NativeMethods.DeleteObject(region);
-            }
+            NativeMethods.DeleteObject(rgn);
         }
 
-        if (!regionChanged && !barChanged)
+        if (!regionChanged && !sizeChanged)
         {
             return;
         }
 
         var layout = new TaskbarLayout(
-            DpiScale: scale,
-            WindowWidth: barWidth / scale,
-            WindowHeight: barHeight / scale,
-            WidgetLeft: widgetPoint.X / scale,
-            WidgetWidth: widgetWidth / scale,
-            TrayWidth: trayWidthPx / scale);
+            dpiScale,
+            width / dpiScale,
+            height / dpiScale,
+            regionClient.X / dpiScale,
+            regionWidth / dpiScale,
+            trayWidthPx / dpiScale);
 
         if (Math.Abs(_window.Width - layout.WindowWidth) > 0.5)
         {
@@ -297,10 +387,9 @@ public sealed class TaskbarHostService : IDisposable
         LayoutChanged?.Invoke(this, layout);
     }
 
-    private static int Scale(int value, double scale) =>
-        (int)Math.Round(value * scale);
+    private static int Scale(int value, double scale) => (int)Math.Round(value * scale);
 
-    private static IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    private static nint WndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
     {
         if (msg == NativeMethods.WM_GETOBJECT)
         {

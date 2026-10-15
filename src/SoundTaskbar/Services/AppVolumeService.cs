@@ -1,435 +1,426 @@
+using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using NAudio.CoreAudioApi;
+using NAudio.CoreAudioApi.Interfaces;
 
 namespace SoundTaskbar.Services;
 
-public readonly record struct AppVolumeState(bool Found, float Volume, bool IsMuted, float Peak)
-{
-    public static AppVolumeState Missing { get; } = new(false, 0, false, 0);
-}
-
-/// <summary>
-/// Per-process volume via Windows Core Audio sessions (not master volume).
-/// Matches SMTC SourceAppUserModelId to audio sessions; writes apply to all matches.
-/// </summary>
 public sealed class AppVolumeService : IDisposable
 {
-    private const int ProcessNameCacheMs = 500;
-    private const int SessionRefreshMs = 400;
+	private sealed class SessionList : List<AudioSessionControl>, IDisposable
+	{
+		public void Dispose()
+		{
+			using (List<AudioSessionControl>.Enumerator enumerator = GetEnumerator())
+			{
+				while (enumerator.MoveNext())
+				{
+					AudioSessionControl current = enumerator.Current;
+					try
+					{
+						current.Dispose();
+					}
+					catch
+					{
+					}
+				}
+			}
+			Clear();
+		}
+	}
 
-    private readonly object _gate = new();
-    private readonly ConcurrentDictionary<string, string[]> _tokenCache =
-        new(StringComparer.OrdinalIgnoreCase);
-    private MMDeviceEnumerator? _enumerator;
-    private MMDevice? _device;
-    private long _lastRefreshTicks;
-    private long _processNamesTicks;
-    private HashSet<string>? _processNames;
-    private bool _disposed;
+	private const int ProcessNameCacheMs = 500;
 
-    public AppVolumeState GetState(string? appId, bool forceRefresh = false)
-    {
-        if (string.IsNullOrWhiteSpace(appId))
-        {
-            return AppVolumeState.Missing;
-        }
+	private const int SessionRefreshMs = 400;
 
-        lock (_gate)
-        {
-            EnsureDevice(forceRefresh);
-            using var matches = FindMatchingSessions(appId);
-            if (matches.Count == 0)
-            {
-                return AppVolumeState.Missing;
-            }
+	private readonly object _gate = new object();
 
-            AudioSessionControl? best = null;
-            var bestScore = float.MinValue;
-            var maxPeak = 0f;
+	private readonly ConcurrentDictionary<string, string[]> _tokenCache = new ConcurrentDictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var session in matches)
-            {
-                var peak = ReadPeak(session);
-                if (peak > maxPeak)
-                {
-                    maxPeak = peak;
-                }
+	private MMDeviceEnumerator? _enumerator;
 
-                var score = Score(session, peak);
-                if (score >= bestScore)
-                {
-                    bestScore = score;
-                    best = session;
-                }
-            }
+	private MMDevice? _device;
 
-            if (best is null)
-            {
-                return AppVolumeState.Missing;
-            }
+	private long _lastRefreshTicks;
 
-            return new AppVolumeState(
-                Found: true,
-                Volume: best.SimpleAudioVolume.Volume,
-                IsMuted: best.SimpleAudioVolume.Mute,
-                Peak: Math.Clamp(maxPeak, 0f, 1f));
-        }
-    }
+	private long _processNamesTicks;
 
-    public bool TrySetVolume(string? appId, float volume)
-    {
-        if (string.IsNullOrWhiteSpace(appId))
-        {
-            return false;
-        }
+	private HashSet<string>? _processNames;
 
-        volume = Math.Clamp(volume, 0f, 1f);
+	private bool _disposed;
 
-        lock (_gate)
-        {
-            EnsureDevice(forceRefresh: true);
-            using var matches = FindMatchingSessions(appId);
-            if (matches.Count == 0)
-            {
-                return false;
-            }
+	public AppVolumeState GetState(string? appId, bool forceRefresh = false)
+	{
+		if (string.IsNullOrWhiteSpace(appId))
+		{
+			return AppVolumeState.Missing;
+		}
+		lock (_gate)
+		{
+			EnsureDevice(forceRefresh);
+			using SessionList sessionList = FindMatchingSessions(appId);
+			if (sessionList.Count == 0)
+			{
+				return AppVolumeState.Missing;
+			}
+			AudioSessionControl audioSessionControl = null;
+			float num = float.MinValue;
+			float num2 = 0f;
+			foreach (AudioSessionControl item in sessionList)
+			{
+				float num3 = ReadPeak(item);
+				if (num3 > num2)
+				{
+					num2 = num3;
+				}
+				float num4 = Score(item, num3);
+				if (num4 >= num)
+				{
+					num = num4;
+					audioSessionControl = item;
+				}
+			}
+			if (audioSessionControl == null)
+			{
+				return AppVolumeState.Missing;
+			}
+			return new AppVolumeState(Found: true, audioSessionControl.SimpleAudioVolume.Volume, audioSessionControl.SimpleAudioVolume.Mute, Math.Clamp(num2, 0f, 1f));
+		}
+	}
 
-            foreach (var session in matches)
-            {
-                session.SimpleAudioVolume.Volume = volume;
-                if (volume > 0.001f && session.SimpleAudioVolume.Mute)
-                {
-                    session.SimpleAudioVolume.Mute = false;
-                }
-            }
+	public bool TrySetVolume(string? appId, float volume)
+	{
+		if (string.IsNullOrWhiteSpace(appId))
+		{
+			return false;
+		}
+		volume = Math.Clamp(volume, 0f, 1f);
+		lock (_gate)
+		{
+			EnsureDevice(forceRefresh: true);
+			using SessionList sessionList = FindMatchingSessions(appId);
+			if (sessionList.Count == 0)
+			{
+				return false;
+			}
+			foreach (AudioSessionControl item in sessionList)
+			{
+				item.SimpleAudioVolume.Volume = volume;
+				if (volume > 0.001f && item.SimpleAudioVolume.Mute)
+				{
+					item.SimpleAudioVolume.Mute = false;
+				}
+			}
+			return true;
+		}
+	}
 
-            return true;
-        }
-    }
+	public bool TryToggleMute(string? appId)
+	{
+		if (string.IsNullOrWhiteSpace(appId))
+		{
+			return false;
+		}
+		lock (_gate)
+		{
+			EnsureDevice(forceRefresh: true);
+			using SessionList sessionList = FindMatchingSessions(appId);
+			if (sessionList.Count == 0)
+			{
+				return false;
+			}
+			bool mute = !sessionList[0].SimpleAudioVolume.Mute;
+			foreach (AudioSessionControl item in sessionList)
+			{
+				item.SimpleAudioVolume.Mute = mute;
+			}
+			return true;
+		}
+	}
 
-    public bool TryToggleMute(string? appId)
-    {
-        if (string.IsNullOrWhiteSpace(appId))
-        {
-            return false;
-        }
+	public bool IsAppRunning(string? appId)
+	{
+		if (string.IsNullOrWhiteSpace(appId))
+		{
+			return false;
+		}
+		string[] tokens = GetTokens(appId);
+		HashSet<string> cachedProcessNames = GetCachedProcessNames();
+		if (cachedProcessNames == null)
+		{
+			return true;
+		}
+		foreach (string item in cachedProcessNames)
+		{
+			if (IsMatch(tokens, appId, item, string.Empty))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 
-        lock (_gate)
-        {
-            EnsureDevice(forceRefresh: true);
-            using var matches = FindMatchingSessions(appId);
-            if (matches.Count == 0)
-            {
-                return false;
-            }
+	public void Dispose()
+	{
+		if (_disposed)
+		{
+			return;
+		}
+		_disposed = true;
+		lock (_gate)
+		{
+			_device?.Dispose();
+			_device = null;
+			_enumerator?.Dispose();
+			_enumerator = null;
+			_processNames = null;
+		}
+	}
 
-            // Toggle from the primary session, then mirror to every match.
-            var muted = !matches[0].SimpleAudioVolume.Mute;
-            foreach (var session in matches)
-            {
-                session.SimpleAudioVolume.Mute = muted;
-            }
+	private HashSet<string>? GetCachedProcessNames()
+	{
+		long tickCount = Environment.TickCount64;
+		lock (_gate)
+		{
+			if (_processNames != null && tickCount - _processNamesTicks < 500)
+			{
+				return _processNames;
+			}
+		}
+		HashSet<string> hashSet;
+		try
+		{
+			Process[] processes = Process.GetProcesses();
+			hashSet = new HashSet<string>(processes.Length, StringComparer.OrdinalIgnoreCase);
+			Process[] array = processes;
+			foreach (Process process in array)
+			{
+				try
+				{
+					string processName = process.ProcessName;
+					if (!string.IsNullOrEmpty(processName))
+					{
+						hashSet.Add(processName);
+					}
+				}
+				catch
+				{
+				}
+				finally
+				{
+					process.Dispose();
+				}
+			}
+		}
+		catch
+		{
+			return null;
+		}
+		lock (_gate)
+		{
+			_processNames = hashSet;
+			_processNamesTicks = tickCount;
+			return _processNames;
+		}
+	}
 
-            return true;
-        }
-    }
+	private void EnsureDevice(bool forceRefresh = false)
+	{
+		ObjectDisposedException.ThrowIf(_disposed, this);
+		if (_enumerator == null)
+		{
+			_enumerator = new MMDeviceEnumerator();
+		}
+		if (_device == null)
+		{
+			_device = _enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+		}
+		long tickCount = Environment.TickCount64;
+		if (forceRefresh || tickCount - _lastRefreshTicks >= 400)
+		{
+			_device.AudioSessionManager.RefreshSessions();
+			_lastRefreshTicks = tickCount;
+		}
+	}
 
-    /// <summary>
-    /// True if a process matching the SMTC AppId is still running (parked-chip eviction).
-    /// Process-name snapshot is cached ~500ms — callers poll often.
-    /// </summary>
-    public bool IsAppRunning(string? appId)
-    {
-        if (string.IsNullOrWhiteSpace(appId))
-        {
-            return false;
-        }
+	private SessionList FindMatchingSessions(string appId)
+	{
+		SessionList sessionList = new SessionList();
+		if (_device == null)
+		{
+			return sessionList;
+		}
+		string[] tokens = GetTokens(appId);
+		SessionCollection sessions = _device.AudioSessionManager.Sessions;
+		for (int i = 0; i < sessions.Count; i++)
+		{
+			AudioSessionControl audioSessionControl = sessions[i];
+			try
+			{
+				int state = (int)audioSessionControl.State;
+				if (state == 2)
+				{
+					audioSessionControl.Dispose();
+					continue;
+				}
+				uint getProcessID = audioSessionControl.GetProcessID;
+				string processName;
+				string displayName;
+				if (getProcessID == 0)
+				{
+					audioSessionControl.Dispose();
+				}
+				else if (!TryDescribe(getProcessID, audioSessionControl, out processName, out displayName) || !IsMatch(tokens, appId, processName, displayName))
+				{
+					audioSessionControl.Dispose();
+				}
+				else
+				{
+					sessionList.Add(audioSessionControl);
+				}
+			}
+			catch
+			{
+				try
+				{
+					audioSessionControl.Dispose();
+				}
+				catch
+				{
+				}
+			}
+		}
+		return sessionList;
+	}
 
-        var tokens = GetTokens(appId);
-        var names = GetCachedProcessNames();
-        if (names is null)
-        {
-            return true; // fail open — keep chip until SMTC drops it
-        }
+	private static float Score(AudioSessionControl session, float peak)
+	{
+		float num = peak;
+		try
+		{
+			if (session.State == AudioSessionState.AudioSessionStateActive)
+			{
+				num += 2f;
+			}
+		}
+		catch
+		{
+		}
+		return num;
+	}
 
-        foreach (var name in names)
-        {
-            if (IsMatch(tokens, appId, name, string.Empty))
-            {
-                return true;
-            }
-        }
+	private static float ReadPeak(AudioSessionControl session)
+	{
+		try
+		{
+			return Math.Clamp(session.AudioMeterInformation.MasterPeakValue, 0f, 1f);
+		}
+		catch
+		{
+			return 0f;
+		}
+	}
 
-        return false;
-    }
+	private static bool TryDescribe(uint pid, AudioSessionControl session, out string processName, out string displayName)
+	{
+		processName = string.Empty;
+		displayName = session.DisplayName ?? string.Empty;
+		try
+		{
+			using Process process = Process.GetProcessById((int)pid);
+			processName = process.ProcessName ?? string.Empty;
+			return !string.IsNullOrWhiteSpace(processName);
+		}
+		catch
+		{
+			return !string.IsNullOrWhiteSpace(displayName);
+		}
+	}
 
-    public void Dispose()
-    {
-        if (_disposed)
-        {
-            return;
-        }
+	private string[] GetTokens(string appId)
+	{
+		return _tokenCache.GetOrAdd(appId, (string id) => BuildTokens(id));
+	}
 
-        _disposed = true;
-        lock (_gate)
-        {
-            _device?.Dispose();
-            _device = null;
-            _enumerator?.Dispose();
-            _enumerator = null;
-            _processNames = null;
-        }
-    }
+	private static string[] BuildTokens(string appId)
+	{
+		HashSet<string> hashSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		string text = appId.Trim();
+		AddToken(hashSet, text);
+		string text2;
+		if (!text.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+		{
+			text2 = text;
+		}
+		else
+		{
+			string text3 = text;
+			text2 = text3.Substring(0, text3.Length - 4);
+		}
+		string text4 = text2;
+		AddToken(hashSet, text4);
+		if (text4.Contains('!', StringComparison.Ordinal))
+		{
+			AddToken(hashSet, text4.Split('!')[^1]);
+		}
+		if (text4.Contains('_', StringComparison.Ordinal))
+		{
+			AddToken(hashSet, text4.Split('_')[0]);
+		}
+		string text5 = (text4.Contains('!', StringComparison.Ordinal) ? text4.Split('!')[^1] : text4);
+		if (text5.Contains('_', StringComparison.Ordinal))
+		{
+			text5 = text5.Split('_')[0];
+		}
+		if (text5.Contains('.', StringComparison.Ordinal))
+		{
+			AddToken(hashSet, text5.Split('.')[^1]);
+		}
+		return hashSet.ToArray();
+	}
 
-    private HashSet<string>? GetCachedProcessNames()
-    {
-        var now = Environment.TickCount64;
-        lock (_gate)
-        {
-            if (_processNames is not null && now - _processNamesTicks < ProcessNameCacheMs)
-            {
-                return _processNames;
-            }
-        }
+	private static void AddToken(HashSet<string> set, string token)
+	{
+		if (token.Length >= 2)
+		{
+			set.Add(token);
+		}
+	}
 
-        HashSet<string> names;
-        try
-        {
-            var processes = Process.GetProcesses();
-            names = new HashSet<string>(processes.Length, StringComparer.OrdinalIgnoreCase);
-            foreach (var process in processes)
-            {
-                try
-                {
-                    var name = process.ProcessName;
-                    if (!string.IsNullOrEmpty(name))
-                    {
-                        names.Add(name);
-                    }
-                }
-                catch
-                {
-                    // process exited mid-enumeration
-                }
-                finally
-                {
-                    process.Dispose();
-                }
-            }
-        }
-        catch
-        {
-            return null;
-        }
+	private static bool IsMatch(string[] tokens, string appId, string processName, string displayName)
+	{
+		if (processName.Length == 0 && displayName.Length == 0)
+		{
+			return false;
+		}
+		if (appId.Contains(processName, StringComparison.OrdinalIgnoreCase) || processName.Contains(StripExe(appId), StringComparison.OrdinalIgnoreCase))
+		{
+			return true;
+		}
+		foreach (string text in tokens)
+		{
+			if (processName.Contains(text, StringComparison.OrdinalIgnoreCase) || text.Contains(processName, StringComparison.OrdinalIgnoreCase) || (displayName.Length > 0 && displayName.Contains(text, StringComparison.OrdinalIgnoreCase)))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 
-        lock (_gate)
-        {
-            _processNames = names;
-            _processNamesTicks = now;
-            return _processNames;
-        }
-    }
-
-    private void EnsureDevice(bool forceRefresh = false)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        _enumerator ??= new MMDeviceEnumerator();
-        _device ??= _enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-
-        var now = Environment.TickCount64;
-        if (forceRefresh || now - _lastRefreshTicks >= SessionRefreshMs)
-        {
-            _device.AudioSessionManager.RefreshSessions();
-            _lastRefreshTicks = now;
-        }
-    }
-
-    private SessionList FindMatchingSessions(string appId)
-    {
-        var list = new SessionList();
-        if (_device is null)
-        {
-            return list;
-        }
-
-        var tokens = GetTokens(appId);
-        var sessions = _device.AudioSessionManager.Sessions;
-        for (var i = 0; i < sessions.Count; i++)
-        {
-            var session = sessions[i];
-            try
-            {
-                // 0=Inactive, 1=Active, 2=Expired (NAudio AudioSessionState)
-                var state = (int)session.State;
-                if (state == 2)
-                {
-                    session.Dispose();
-                    continue;
-                }
-
-                var pid = session.GetProcessID;
-                if (pid == 0)
-                {
-                    session.Dispose();
-                    continue;
-                }
-
-                if (!TryDescribe(pid, session, out var processName, out var displayName) ||
-                    !IsMatch(tokens, appId, processName, displayName))
-                {
-                    session.Dispose();
-                    continue;
-                }
-
-                list.Add(session);
-            }
-            catch
-            {
-                try { session.Dispose(); } catch { /* ignore */ }
-            }
-        }
-
-        return list;
-    }
-
-    private static float Score(AudioSessionControl session, float peak)
-    {
-        var score = peak;
-        try
-        {
-            if ((int)session.State == 1)
-            {
-                score += 2f;
-            }
-        }
-        catch
-        {
-            // ignore
-        }
-
-        return score;
-    }
-
-    private static float ReadPeak(AudioSessionControl session)
-    {
-        try
-        {
-            return Math.Clamp(session.AudioMeterInformation.MasterPeakValue, 0f, 1f);
-        }
-        catch
-        {
-            return 0f;
-        }
-    }
-
-    private static bool TryDescribe(
-        uint pid,
-        AudioSessionControl session,
-        out string processName,
-        out string displayName)
-    {
-        processName = string.Empty;
-        displayName = session.DisplayName ?? string.Empty;
-        try
-        {
-            using var process = Process.GetProcessById((int)pid);
-            processName = process.ProcessName ?? string.Empty;
-            return !string.IsNullOrWhiteSpace(processName);
-        }
-        catch
-        {
-            return !string.IsNullOrWhiteSpace(displayName);
-        }
-    }
-
-    private string[] GetTokens(string appId) =>
-        _tokenCache.GetOrAdd(appId, static id => BuildTokens(id));
-
-    private static string[] BuildTokens(string appId)
-    {
-        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var raw = appId.Trim();
-        AddToken(set, raw);
-
-        var withoutExe = raw.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
-            ? raw[..^4]
-            : raw;
-        AddToken(set, withoutExe);
-
-        if (withoutExe.Contains('!', StringComparison.Ordinal))
-        {
-            AddToken(set, withoutExe.Split('!')[^1]);
-        }
-
-        if (withoutExe.Contains('_', StringComparison.Ordinal))
-        {
-            AddToken(set, withoutExe.Split('_')[0]);
-        }
-
-        var dotted = withoutExe.Contains('!', StringComparison.Ordinal)
-            ? withoutExe.Split('!')[^1]
-            : withoutExe;
-        if (dotted.Contains('_', StringComparison.Ordinal))
-        {
-            dotted = dotted.Split('_')[0];
-        }
-
-        if (dotted.Contains('.', StringComparison.Ordinal))
-        {
-            AddToken(set, dotted.Split('.')[^1]);
-        }
-
-        return set.ToArray();
-    }
-
-    private static void AddToken(HashSet<string> set, string token)
-    {
-        if (token.Length >= 2)
-        {
-            set.Add(token);
-        }
-    }
-
-    private static bool IsMatch(string[] tokens, string appId, string processName, string displayName)
-    {
-        if (processName.Length == 0 && displayName.Length == 0)
-        {
-            return false;
-        }
-
-        if (appId.Contains(processName, StringComparison.OrdinalIgnoreCase) ||
-            processName.Contains(StripExe(appId), StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        foreach (var token in tokens)
-        {
-            if (processName.Contains(token, StringComparison.OrdinalIgnoreCase) ||
-                token.Contains(processName, StringComparison.OrdinalIgnoreCase) ||
-                (displayName.Length > 0 && displayName.Contains(token, StringComparison.OrdinalIgnoreCase)))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static string StripExe(string value) =>
-        value.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? value[..^4] : value;
-
-    private sealed class SessionList : List<AudioSessionControl>, IDisposable
-    {
-        public void Dispose()
-        {
-            foreach (var session in this)
-            {
-                try { session.Dispose(); } catch { /* ignore */ }
-            }
-
-            Clear();
-        }
-    }
+	private static string StripExe(string value)
+	{
+		string result;
+		if (!value.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+		{
+			result = value;
+		}
+		else
+		{
+			result = value.Substring(0, value.Length - 4);
+		}
+		return result;
+	}
 }

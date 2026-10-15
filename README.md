@@ -25,8 +25,19 @@ dotnet publish src/SoundTaskbar -p:PublishProfile=win-x64   # → dist\SoundTask
 ## Умеет
 
 - SMTC: title, artist, artwork, play/pause, next/prev (или seek ±10s)
-- Несколько источников: pause+play, play+play, до 5 side-чипов
+- До двух видимых chip: paused+paused, paused+play, play+play, lyrics+play
 - Per-app volume + VU
-- Анимации смены трека / swap чипов / appear-dismiss
+- Последовательные анимации через единый transition coordinator; одинаковые переходы переиспользуют общие примитивы
+
+## Layout motion
+
+`WidgetStatePlanner` — единственная точка выбора видимого layout. Он возвращает максимум
+левый и правый chip. `TransitionCoordinator` последовательно переводит committed state
+в последний desired state: текущая структурная анимация не отменяется и не пересекается
+со следующей.
+
+Одинаковые по playback-state chip меняются местами общим cube-swap. Если при перестановке
+состояния различаются, выполняется полная последовательность hide → commit → show.
+Mode/event handlers не должны реализовывать собственные версии этих анимаций.
 
 Живой контекст для разработки: [`PROJECT_CONTEXT.md`](PROJECT_CONTEXT.md).

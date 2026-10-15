@@ -36,8 +36,14 @@ dotnet publish src/SoundTaskbar -p:PublishProfile=win-x64   # → dist\SoundTask
 
 ```
 App.xaml(.cs)              mutex, autostart, errors.log, restart
-MainWindow.xaml(.cs)       весь UI-морф: chip/solo/pair, swap, track-skip, volume chrome
+MainWindow.xaml(.cs)       content-морфы (swap/track-skip/volume) + state dispatch
+MainWindow.Motion.cs       chip adapters + `TransitionCoordinator` → `LayoutDirector`
+Motion/                    универсальный layout engine (без WPF-сценариев):
+                           LayoutFrame, MotionClock, MotionQueue, Motion фазы,
+                           LayoutDirector, LayoutScenarios, resolver/coordinator,
+                           ILayoutSurface, IChipSurface, LayoutHooks
 ViewModels/
+  WidgetState*.cs          immutable state + единственный planner двух видимых chip
   MediaViewModel.cs        SMTC refresh, primary timeline, demote, track-skip arm, volume
   SideSessionViewModel.cs  parked chip state + local timeline clock + volume
   PairLayoutPlanner.cs     sticky primary/side для ровно 2 playing
@@ -57,18 +63,19 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 
 1. SMTC `Changed` / `TimelineChanged` → `MediaViewModel.RefreshAsync` (coalesce через `SemaphoreSlim`).
 2. Full capture = props+art параллельно; light = playback/timeline.
-3. `ApplyAll` на UI: filter parkable → playing set → solo / pause+play / play+play / empty.
+3. `ApplyAll` на UI: filter parkable → playing set → `WidgetStatePlanner` (не более 2 chip).
 4. Локальные часы: primary `_uiTicker` 50ms; side `TickTimelineClock`; volume `_volumeTicker` 33ms.
-5. UI-морфы живут в `MainWindow` (не во ViewModel): parked reveal, play+play morph, divider cube-swap, track-skip.
+5. Layout-блоки: desired `WidgetState` → `TransitionCoordinator` → resolver/shared primitives → `LayoutDirector`/`MotionQueue`. Переходы последовательны; updates coalesce до последнего target.
 
 ## Целевое поведение UI
 
 | Режим | Вид |
 |-------|-----|
-| Solo | ширина ~310, marquee, VU, volume open → dissolve имени/времени в прогресс |
-| pause+play | chip(и) слева + divider + primary play; appear/dismiss 340ms |
+| Single | ширина ~310, marquee, VU, volume open → dissolve имени/времени в прогресс |
+| paused+paused | два compact chip; same-state swap через общий cube |
+| paused+play | левый chip + divider + правый primary; appear/dismiss 340ms |
 | play+play | morph от pause chip; fixed meta `PlayPlayMetaWidth=96`; demote: 1s hold → wipe или chip shrink |
-| 3+ | `MaxSideChips=5`; expanded play-чип последний; лишние — compact paused |
+| lyrics+play | lyrics/notice слева принадлежит правому playing chip |
 | Нет сессии | pill-иконка + wipe к трею (`RevealFraction`); grace пустых 900ms |
 | Divider swap | vertical cube art/title/artist/icon; seek glyphs; slash-morph time; orange lerp |
 | Audio next/prev | art cube-roll; title/artist slide; timeline slash-morph (как swap); video = seek-only |
@@ -86,13 +93,16 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 ### Поведение — работает
 
 - Cold start: `_layoutReady` после `SettleColdStartLayout` (2× Loaded).
-- Solo / pause+play / play+play / 3+ chips / empty wipe — как в таблице выше.
+- Hidden / Single / paused+paused / paused+play / play+play / lyrics+play представлены явным `WidgetMode`.
+- Видимы максимум два chip; дополнительные SMTC-сессии остаются только кандидатами planner.
+- `TransitionCoordinator` — единственный запускатель структурных анимаций: текущая sequence доигрывается, затем берётся последний desired target.
+- Same-state swap использует общий cube; different-state relocation использует hide → commit → show.
 - Primary volume в pause+play = как solo (без steal art/play/next). Compact chip volume: mute + slider + steal.
 - Track-skip на primary и side (expanded/compact art).
 - Empty SMTC grace 900ms + tick refresh. Только `IsParkable` + running app.
 - Title edge-scrim из tray sample; resource brushes не мутировать.
 - UI exceptions → `%LOCALAPPDATA%\SoundTaskbar\errors.log`.
-- **Lyrics mode** (меню «Показать текст»): LRCLIB synced LRC; pref в `%LOCALAPPDATA%\SoundTaskbar\lyrics_mode`; ширина `Solo + LyricsPanelWidth`.
+- **Lyrics / layout motion**: универсальный `Motion/` — сценарии в `LayoutScenarios`, хост только `ILayoutSurface`. chip→divider → shell → rail; play+play = wipe; video notice sequential; yield + wipe restore. Content cubes/volume вне engine. (Decompile cleanup перед коммитом.)
 
 ### Perf (сделано в аудите)
 
@@ -128,9 +138,6 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 
 ## Следующие шаги
 
-1. Diff-based SMTC `RebuildSessions` (сейчас clear-all + re-subscribe) — меньше churn при `SessionsChanged`.
-2. Artwork content-hash cache, чтобы не перекодировать один и тот же thumbnail.
-3. Проверить cube-swap грани (art/title/artist/time) в play+play.
-4. Seek по клику на прогресс.
-5. Win+D: безопасная защита без `WM_SHOWWINDOW` (прошлый откат — d7fc9cf).
-6. README всё ещё частично устарел относительно volume/multi-chip — держать в синхе с этим файлом.
+1. Прогнать вручную все пары `WidgetMode`, video notice, yield/restore и обе ветки demote.
+2. Перевести оставшиеся content-clocks swap/track-skip на общий `MotionClock`.
+3. Diff-based SMTC `RebuildSessions`; artwork content-hash; seek по клику.

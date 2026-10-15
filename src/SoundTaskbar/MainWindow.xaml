@@ -1,984 +1,436 @@
-﻿<Window x:Class="SoundTaskbar.MainWindow"
-        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:controls="clr-namespace:SoundTaskbar.Controls"
-        Title="SoundTaskbar"
-        Height="48"
-        Width="800"
-        WindowStyle="None"
-        AllowsTransparency="True"
-        Background="Transparent"
-        ResizeMode="NoResize"
-        ShowInTaskbar="False"
-        Topmost="False"
-        Focusable="False"
-        ShowActivated="False"
-        Loaded="OnLoaded"
-        Closed="OnClosed">
-    <Window.ContextMenu>
-        <ContextMenu x:Name="WidgetContextMenu"
-                     Opened="OnContextMenuOpened"
-                     FontFamily="Segoe UI Variable Text, Segoe UI"
-                     FontSize="12"
-                     FontWeight="Normal"
-                     Background="{DynamicResource MenuBackgroundBrush}"
-                     Foreground="{DynamicResource MenuForegroundBrush}"
-                     BorderBrush="{DynamicResource MenuBorderBrush}"
-                     BorderThickness="1"
-                     Padding="4"
-                     HasDropShadow="True">
-            <ContextMenu.Template>
-                <ControlTemplate TargetType="ContextMenu">
-                    <Border Background="{TemplateBinding Background}"
-                            BorderBrush="{TemplateBinding BorderBrush}"
-                            BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="8"
-                            Padding="{TemplateBinding Padding}"
-                            SnapsToDevicePixels="True">
-                        <Border.Effect>
-                            <DropShadowEffect BlurRadius="16"
-                                              ShadowDepth="2"
-                                              Opacity="0.35"
-                                              Color="#000000" />
-                        </Border.Effect>
-                        <StackPanel IsItemsHost="True"
-                                    KeyboardNavigation.DirectionalNavigation="Cycle" />
-                    </Border>
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Window x:Class="SoundTaskbar.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:controls="clr-namespace:SoundTaskbar.Controls" Title="SoundTaskbar" Height="48" Width="800" WindowStyle="None" AllowsTransparency="True" Background="#00FFFFFF" ResizeMode="NoResize" ShowInTaskbar="False" Topmost="False" Focusable="False" ShowActivated="False" xmlns:soundtaskbar="clr-namespace:SoundTaskbar" Loaded="OnLoaded" Closed="OnClosed">
+  <FrameworkElement.ContextMenu>
+    <ContextMenu Name="WidgetContextMenu" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="12" FontWeight="Normal" Background="{DynamicResource MenuBackgroundBrush}" Foreground="{DynamicResource MenuForegroundBrush}" BorderBrush="{DynamicResource MenuBorderBrush}" BorderThickness="1" Padding="4" HasDropShadow="True" Opened="OnContextMenuOpened">
+      <Control.Template>
+        <ControlTemplate TargetType="{x:Type ContextMenu}">
+          <Border Background="{TemplateBinding Control.Background}" BorderBrush="{TemplateBinding Control.BorderBrush}" BorderThickness="{TemplateBinding Control.BorderThickness}" CornerRadius="8" Padding="{TemplateBinding Control.Padding}" SnapsToDevicePixels="True">
+            <UIElement.Effect>
+              <DropShadowEffect BlurRadius="16" ShadowDepth="2" Opacity="0.35" Color="#000000" />
+            </UIElement.Effect>
+            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
+          </Border>
+        </ControlTemplate>
+      </Control.Template>
+      <FrameworkElement.Resources>
+        <ResourceDictionary>
+          <Style x:Key="{x:Type MenuItem}" TargetType="{x:Type MenuItem}">
+            <Setter Property="Foreground" Value="{DynamicResource MenuForegroundBrush}" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="10,7,14,7" />
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="{x:Type MenuItem}">
+                  <Border Name="Bd" Background="#00FFFFFF" CornerRadius="5" Padding="{TemplateBinding Control.Padding}" SnapsToDevicePixels="True">
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="18" />
+                        <ColumnDefinition Width="*" />
+                      </Grid.ColumnDefinitions>
+                      <TextBlock Name="Check" Grid.Column="0" Text="✓" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Left" Foreground="{DynamicResource MenuAccentBrush}" Visibility="Collapsed" />
+                      <ContentPresenter Grid.Column="1" ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center" />
+                    </Grid>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="MenuItem.IsChecked" Value="True">
+                      <Setter TargetName="Check" Property="Visibility" Value="Visible" />
+                    </Trigger>
+                    <Trigger Property="MenuItem.IsHighlighted" Value="True">
+                      <Setter TargetName="Bd" Value="{DynamicResource MenuHoverBrush}" Property="Border.Background" />
+                    </Trigger>
+                    <Trigger Property="IsEnabled" Value="False">
+                      <Setter Property="UIElement.Opacity" Value="0.4" />
+                    </Trigger>
+                  </ControlTemplate.Triggers>
                 </ControlTemplate>
-            </ContextMenu.Template>
-            <ContextMenu.Resources>
-                <Style TargetType="MenuItem">
-                    <Setter Property="Foreground" Value="{DynamicResource MenuForegroundBrush}" />
-                    <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
-                    <Setter Property="FontSize" Value="12" />
-                    <Setter Property="Padding" Value="10,7,14,7" />
-                    <Setter Property="Template">
-                        <Setter.Value>
-                            <ControlTemplate TargetType="MenuItem">
-                                <Border x:Name="Bd"
-                                        Background="Transparent"
-                                        CornerRadius="5"
-                                        Padding="{TemplateBinding Padding}"
-                                        SnapsToDevicePixels="True">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="18" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock x:Name="Check"
-                                                   Grid.Column="0"
-                                                   Text="✓"
-                                                   FontSize="11"
-                                                   VerticalAlignment="Center"
-                                                   HorizontalAlignment="Left"
-                                                   Foreground="{DynamicResource MenuAccentBrush}"
-                                                   Visibility="Collapsed" />
-                                        <ContentPresenter Grid.Column="1"
-                                                          ContentSource="Header"
-                                                          RecognizesAccessKey="True"
-                                                          VerticalAlignment="Center" />
-                                    </Grid>
-                                </Border>
-                                <ControlTemplate.Triggers>
-                                    <Trigger Property="IsChecked" Value="True">
-                                        <Setter TargetName="Check" Property="Visibility" Value="Visible" />
-                                    </Trigger>
-                                    <Trigger Property="IsHighlighted" Value="True">
-                                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource MenuHoverBrush}" />
-                                    </Trigger>
-                                    <Trigger Property="IsEnabled" Value="False">
-                                        <Setter Property="Opacity" Value="0.4" />
-                                    </Trigger>
-                                </ControlTemplate.Triggers>
-                            </ControlTemplate>
-                        </Setter.Value>
-                    </Setter>
-                </Style>
-                <Style TargetType="Separator">
-                    <Setter Property="Margin" Value="8,4" />
-                    <Setter Property="Template">
-                        <Setter.Value>
-                            <ControlTemplate TargetType="Separator">
-                                <Border Height="1"
-                                        Background="{DynamicResource MenuSeparatorBrush}"
-                                        SnapsToDevicePixels="True" />
-                            </ControlTemplate>
-                        </Setter.Value>
-                    </Setter>
-                </Style>
-            </ContextMenu.Resources>
-            <MenuItem x:Name="AutostartMenuItem"
-                      Header="Запускать с Windows"
-                      IsCheckable="True"
-                      Click="OnAutostartClick" />
-            <MenuItem x:Name="LyricsMenuItem"
-                      Header="Показать текст"
-                      IsCheckable="True"
-                      Click="OnLyricsClick" />
-            <MenuItem Header="Перезапустить"
-                      Click="OnRestartClick" />
-            <Separator />
-            <MenuItem Header="Выход" Click="OnExitClick" />
-        </ContextMenu>
-    </Window.ContextMenu>
-
-    <Window.Resources>
-        <SolidColorBrush x:Key="ProgressAccentBrush" Color="#0078D4" />
-        <SolidColorBrush x:Key="ProgressTrackBrush" Color="#55FFFFFF" />
-        <SolidColorBrush x:Key="MenuBackgroundBrush" Color="#2D2D2D" />
-        <SolidColorBrush x:Key="MenuForegroundBrush" Color="#F5F5F5" />
-        <SolidColorBrush x:Key="MenuBorderBrush" Color="#404040" />
-        <SolidColorBrush x:Key="MenuHoverBrush" Color="#28FFFFFF" />
-        <SolidColorBrush x:Key="MenuSeparatorBrush" Color="#33FFFFFF" />
-        <SolidColorBrush x:Key="MenuAccentBrush" Color="#9EC5FF" />
-
-        <!-- Compact paused chip OR expanded = mirrored primary chrome + same art|text block -->
-        <DataTemplate x:Key="SessionArtChip">
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Grid Margin="0,0,2,0" VerticalAlignment="Center">
-                <!-- Compact: paused side chip (frozen pause+play) -->
-                <StackPanel Orientation="Horizontal"
-                            VerticalAlignment="Center"
-                            HorizontalAlignment="Right"
-                            Opacity="{Binding CompactLayerOpacity}"
-                            Visibility="{Binding CompactOverlayVisibility}">
-                    <!-- Width driven in code with art/next steal (same clock) — no XAML storyboard -->
-                    <Grid x:Name="ChipVolumeHost"
-                          Width="14"
-                          Height="16"
-                          Margin="0,0,4,0"
-                          ClipToBounds="True"
-                          VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal"
-                                    HorizontalAlignment="Left"
-                                    VerticalAlignment="Center">
-                            <Button Width="14"
-                                    Height="16"
-                                    Padding="0"
-                                    IsEnabled="{Binding CanControlVolume}"
-                                    ToolTip="{Binding SourceName}">
-                                <Button.Style>
-                                    <Style TargetType="Button" BasedOn="{StaticResource CompactMediaButton}">
-                                        <Setter Property="Width" Value="14" />
-                                        <Setter Property="Height" Value="16" />
-                                        <Setter Property="MinHeight" Value="16" />
-                                        <Setter Property="FontSize" Value="9" />
-                                        <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
-                                        <Setter Property="Padding" Value="0,1,0,0" />
-                                        <Setter Property="Content" Value="{Binding VolumeGlyph}" />
-                                        <Setter Property="Command" Value="{Binding ToggleVolumeCommand}" />
-                                        <Setter Property="Foreground" Value="#F2F4F7" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsVolumeEditorOpen}" Value="True">
-                                                <Setter Property="Content" Value="{Binding MuteGlyph}" />
-                                                <Setter Property="Command" Value="{Binding ToggleMuteCommand}" />
-                                            </DataTrigger>
-                                            <MultiDataTrigger>
-                                                <MultiDataTrigger.Conditions>
-                                                    <Condition Binding="{Binding IsVolumeEditorOpen}" Value="True" />
-                                                    <Condition Binding="{Binding IsEffectivelyMuted}" Value="True" />
-                                                </MultiDataTrigger.Conditions>
-                                                <Setter Property="Foreground" Value="#EF4444" />
-                                            </MultiDataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </Button.Style>
-                            </Button>
-                            <Slider x:Name="ChipCompactVolumeSlider"
-                                    Width="48"
-                                    Margin="2,0,0,0"
-                                    IsEnabled="{Binding CanControlVolume}"
-                                    Value="{Binding Volume, Mode=TwoWay}"
-                                    Opacity="0"
-                                    IsHitTestVisible="False"
-                                    Style="{StaticResource VolumeSlider}" />
-                        </StackPanel>
-                    </Grid>
-
-                    <Button x:Name="ChipCompactPrevButton"
-                            Width="16"
-                            Height="36"
-                            Padding="0"
-                            Margin="0,0,7,0"
-                            Style="{StaticResource CompactMediaButton}"
-                            Command="{Binding PreviousCommand}"
-                            VerticalAlignment="Center">
-                        <controls:TransportIcon Width="7"
-                                                Height="7"
-                                                Kind="{Binding PreviousIconKind}"
-                                                Seconds="{Binding SeekSeconds}"
-                                                Foreground="#F2F4F7" />
-                    </Button>
-
-                    <Grid x:Name="ChipCompactArtClip"
-                          Width="28"
-                          Height="36"
-                          ClipToBounds="True"
-                          VerticalAlignment="Center">
-                        <Button x:Name="ChipCompactArtButton"
-                                Command="{Binding ToggleCommand}"
-                                Width="28"
-                                Height="36"
-                                HorizontalAlignment="Right"
-                                Focusable="False"
-                                Cursor="Hand"
-                                ToolTip="{Binding SourceName}">
-                            <Button.Template>
-                                <ControlTemplate TargetType="Button">
-                                    <Border Background="Transparent">
-                                        <Border x:Name="Bd"
-                                                Width="28"
-                                                Height="28"
-                                                CornerRadius="4"
-                                                ClipToBounds="True"
-                                                Background="#44000000"
-                                                HorizontalAlignment="Center"
-                                                VerticalAlignment="Center">
-                                            <Grid>
-                                                <Image Source="{Binding Artwork}" Stretch="UniformToFill" />
-                                                <Border Background="#88000000" />
-                                                <TextBlock Text="{Binding OverlayGlyph}"
-                                                           Foreground="#F5F5F5"
-                                                           FontSize="10"
-                                                           HorizontalAlignment="Center"
-                                                           VerticalAlignment="Center" />
-                                            </Grid>
-                                        </Border>
-                                    </Border>
-                                    <ControlTemplate.Triggers>
-                                        <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter TargetName="Bd" Property="Opacity" Value="0.9" />
-                                        </Trigger>
-                                    </ControlTemplate.Triggers>
-                                </ControlTemplate>
-                            </Button.Template>
-                        </Button>
-                    </Grid>
-
-                    <Button x:Name="ChipCompactNextButton"
-                            Width="16"
-                            Height="36"
-                            Padding="0"
-                            Margin="7,0,0,0"
-                            Style="{StaticResource CompactMediaButton}"
-                            Command="{Binding NextCommand}"
-                            VerticalAlignment="Center">
-                        <controls:TransportIcon Width="7"
-                                                Height="7"
-                                                Kind="{Binding NextIconKind}"
-                                                Seconds="{Binding SeekSeconds}"
-                                                Foreground="#F2F4F7" />
-                    </Button>
+              </Setter.Value>
+            </Setter>
+          </Style>
+          <Style x:Key="{x:Type Separator}" TargetType="{x:Type Separator}">
+            <Setter Property="Margin" Value="8,4" />
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="{x:Type Separator}">
+                  <Border Height="1" Background="{DynamicResource MenuSeparatorBrush}" SnapsToDevicePixels="True" />
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+        </ResourceDictionary>
+      </FrameworkElement.Resources>
+      <MenuItem Name="AutostartMenuItem" Header="Запускать с Windows" IsCheckable="True" Click="OnAutostartClick" />
+      <MenuItem Name="LyricsMenuItem" Header="Показать текст" IsCheckable="True" Click="OnLyricsClick" />
+      <MenuItem Header="Перезапустить" Click="OnRestartClick" />
+      <Separator />
+      <MenuItem Header="Выход" Click="OnExitClick" />
+    </ContextMenu>
+  </FrameworkElement.ContextMenu>
+  <FrameworkElement.Resources>
+    <ResourceDictionary>
+      <SolidColorBrush x:Key="ProgressAccentBrush" Color="#0078D4" />
+      <SolidColorBrush x:Key="ProgressTrackBrush" Color="#55FFFFFF" />
+      <SolidColorBrush x:Key="MenuBackgroundBrush" Color="#2D2D2D" />
+      <SolidColorBrush x:Key="MenuForegroundBrush" Color="#F5F5F5" />
+      <SolidColorBrush x:Key="MenuBorderBrush" Color="#404040" />
+      <SolidColorBrush x:Key="MenuHoverBrush" Color="#28FFFFFF" />
+      <SolidColorBrush x:Key="MenuSeparatorBrush" Color="#33FFFFFF" />
+      <SolidColorBrush x:Key="MenuAccentBrush" Color="#9EC5FF" />
+      <DataTemplate x:Key="SessionArtChip">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <Grid Margin="0,0,2,0" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right" Opacity="{Binding CompactLayerOpacity}" Visibility="{Binding CompactOverlayVisibility}">
+              <Grid Name="ChipVolumeHost" Width="14" Height="16" Margin="0,0,4,0" ClipToBounds="True" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
+                  <Button Width="14" Height="16" Padding="0" IsEnabled="{Binding CanControlVolume}" ToolTip="{Binding SourceName}">
+                    <FrameworkElement.Style>
+                      <Style TargetType="{x:Type Button}" BasedOn="{StaticResource CompactMediaButton}">
+                        <Setter Property="Width" Value="14" />
+                        <Setter Property="Height" Value="16" />
+                        <Setter Property="MinHeight" Value="16" />
+                        <Setter Property="FontSize" Value="9" />
+                        <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
+                        <Setter Property="Padding" Value="0,1,0,0" />
+                        <Setter Property="Content" Value="{Binding VolumeGlyph}" />
+                        <Setter Property="Command" Value="{Binding ToggleVolumeCommand}" />
+                        <Setter Property="Foreground" Value="#F2F4F7" />
+                        <Style.Triggers>
+                          <DataTrigger Value="True" Binding="{Binding IsVolumeEditorOpen}">
+                            <Setter Property="Content" Value="{Binding MuteGlyph}" />
+                            <Setter Property="Command" Value="{Binding ToggleMuteCommand}" />
+                          </DataTrigger>
+                          <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                              <Condition Value="True" Binding="{Binding IsVolumeEditorOpen}" />
+                              <Condition Value="True" Binding="{Binding IsEffectivelyMuted}" />
+                            </MultiDataTrigger.Conditions>
+                            <Setter Property="Foreground" Value="#EF4444" />
+                          </MultiDataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </FrameworkElement.Style>
+                  </Button>
+                  <Slider Name="ChipCompactVolumeSlider" Width="48" Margin="2,0,0,0" Opacity="0" IsHitTestVisible="False" Style="{StaticResource VolumeSlider}" IsEnabled="{Binding CanControlVolume}" Value="{Binding Volume, Mode=TwoWay}" />
                 </StackPanel>
-
-                <!--
-                  Col0 transport+speaker FIXED.
-                  Col1 volume host grows → pushes col2 (VU/art/text) to the RIGHT.
-                -->
-                <Grid VerticalAlignment="Center"
-                      HorizontalAlignment="Left"
-                      Opacity="{Binding ExpandedLayerOpacity}"
-                      Visibility="{Binding ExpandedChromeVisibility}">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-
-                    <StackPanel Grid.Column="0"
-                                Orientation="Horizontal"
-                                VerticalAlignment="Center">
-                        <Grid x:Name="ChipExpandedPrevClip"
-                              Width="16"
-                              Height="36"
-                              ClipToBounds="True"
-                              VerticalAlignment="Center">
-                            <Button x:Name="ChipExpandedPrev"
-                                    Style="{StaticResource CompactMediaButton}"
-                                    Width="16"
-                                    Height="36"
-                                    Padding="0"
-                                    VerticalAlignment="Center"
-                                    HorizontalAlignment="Center"
-                                    Command="{Binding PreviousCommand}">
-                                <controls:TransportIcon Width="8"
-                                                        Height="8"
-                                                        Kind="{Binding PreviousIconKind}"
-                                                        Seconds="{Binding SeekSeconds}"
-                                                        Foreground="#F2F4F7" />
-                            </Button>
-                        </Grid>
-                        <Button x:Name="ChipExpandedPlay"
-                                Style="{StaticResource PlayPauseButton}"
-                                Width="22"
-                                Height="36"
-                                Margin="1,0"
-                                VerticalAlignment="Center"
-                                Command="{Binding ToggleCommand}">
-                            <controls:PlayPauseIcon Width="9"
-                                                    Height="9"
-                                                    IsPlaying="{Binding IsPlaying}"
-                                                    Foreground="#F2F4F7" />
-                        </Button>
-                        <Grid x:Name="ChipExpandedNextClip"
-                              Width="16"
-                              Height="36"
-                              Margin="0,0,4,0"
-                              ClipToBounds="True"
-                              VerticalAlignment="Center">
-                            <Button x:Name="ChipExpandedNext"
-                                    Style="{StaticResource CompactMediaButton}"
-                                    Width="16"
-                                    Height="36"
-                                    Padding="0"
-                                    VerticalAlignment="Center"
-                                    HorizontalAlignment="Center"
-                                    Command="{Binding NextCommand}">
-                                <controls:TransportIcon Width="8"
-                                                        Height="8"
-                                                        Kind="{Binding NextIconKind}"
-                                                        Seconds="{Binding SeekSeconds}"
-                                                        Foreground="#F2F4F7" />
-                            </Button>
-                        </Grid>
-                    </StackPanel>
-
-                    <Grid x:Name="ChipVolumeHostExpanded"
-                          Grid.Column="1"
-                          Width="14"
-                          Height="16"
-                          Margin="0,0,4,0"
-                          ClipToBounds="True"
-                          VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal"
-                                    HorizontalAlignment="Left"
-                                    VerticalAlignment="Center">
-                            <Button x:Name="ChipVolumeButton"
-                                    Width="14"
-                                    Height="16"
-                                    Padding="0"
-                                    IsEnabled="{Binding CanControlVolume}">
-                                <Button.Style>
-                                    <Style TargetType="Button" BasedOn="{StaticResource CompactMediaButton}">
-                                        <Setter Property="Width" Value="14" />
-                                        <Setter Property="Height" Value="16" />
-                                        <Setter Property="MinHeight" Value="16" />
-                                        <Setter Property="FontSize" Value="9" />
-                                        <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
-                                        <Setter Property="Padding" Value="0,1,0,0" />
-                                        <Setter Property="Content" Value="{Binding VolumeGlyph}" />
-                                        <Setter Property="Command" Value="{Binding ToggleVolumeCommand}" />
-                                        <Setter Property="Foreground" Value="#F2F4F7" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsVolumeEditorOpen}" Value="True">
-                                                <Setter Property="Content" Value="{Binding MuteGlyph}" />
-                                                <Setter Property="Command" Value="{Binding ToggleMuteCommand}" />
-                                            </DataTrigger>
-                                            <MultiDataTrigger>
-                                                <MultiDataTrigger.Conditions>
-                                                    <Condition Binding="{Binding IsVolumeEditorOpen}" Value="True" />
-                                                    <Condition Binding="{Binding IsEffectivelyMuted}" Value="True" />
-                                                </MultiDataTrigger.Conditions>
-                                                <Setter Property="Foreground" Value="#EF4444" />
-                                            </MultiDataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </Button.Style>
-                            </Button>
-                            <Slider x:Name="ChipVolumeSlider"
-                                    Width="48"
-                                    Margin="2,0,0,0"
-                                    IsEnabled="{Binding CanControlVolume}"
-                                    Value="{Binding Volume, Mode=TwoWay}"
-                                    Opacity="0"
-                                    IsHitTestVisible="False"
-                                    Style="{StaticResource VolumeSlider}" />
-                        </StackPanel>
-                    </Grid>
-
-                    <!-- This whole block must slide RIGHT when volume opens -->
-                    <StackPanel x:Name="ChipMediaShift"
-                                Grid.Column="2"
-                                Orientation="Horizontal"
-                                VerticalAlignment="Center">
-                        <Grid Width="6"
-                              Height="22"
-                              Margin="0,0,6,0"
-                              VerticalAlignment="Center">
-                            <Border CornerRadius="2" Opacity="0.95">
-                                <Border.Background>
-                                    <LinearGradientBrush StartPoint="0,1" EndPoint="0,0">
-                                        <GradientStop Color="#22C55E" Offset="0" />
-                                        <GradientStop Color="#22C55E" Offset="0.55" />
-                                        <GradientStop Color="#EAB308" Offset="0.78" />
-                                        <GradientStop Color="#EF4444" Offset="1" />
-                                    </LinearGradientBrush>
-                                </Border.Background>
-                            </Border>
-                            <Border VerticalAlignment="Top"
-                                    Height="{Binding PeakCoverHeight}"
-                                    Background="#D0121212"
-                                    CornerRadius="2,2,0,0"
-                                    IsHitTestVisible="False" />
-                        </Grid>
-
-                        <!-- Same as PrimaryArtClip / PrimaryArtHost — cube scales the border inside a fixed clip. -->
-                        <Grid x:Name="ChipExpandedArtClip"
-                              Width="28"
-                              Height="28"
-                              ClipToBounds="True"
-                              VerticalAlignment="Center">
-                            <Border x:Name="ChipExpandedArt"
-                                    Width="28"
-                                    Height="28"
-                                    HorizontalAlignment="Right"
-                                    CornerRadius="4"
-                                    ClipToBounds="True"
-                                    Background="#44000000">
-                                <Grid>
-                                    <TextBlock Text="♪"
-                                               FontSize="12"
-                                               Foreground="#CCFFFFFF"
-                                               HorizontalAlignment="Center"
-                                               VerticalAlignment="Center" />
-                                    <Image Source="{Binding Artwork}"
-                                           Stretch="UniformToFill" />
-                                </Grid>
-                            </Border>
-                        </Grid>
-
-                        <!-- Same as PrimaryMetaHost: icon in artist row (Auto), text * compresses on volume -->
-                        <Grid x:Name="ChipMetaHost"
-                              Width="0"
-                              Margin="6,0,0,0"
-                              VerticalAlignment="Center">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <Grid x:Name="ChipTitleRow" ClipToBounds="True">
-                                <controls:MarqueeText Text="{Binding Title}"
-                                                      FontSize="11"
-                                                      FontWeight="SemiBold"
-                                                      Foreground="#F5F5F5"
-                                                      Height="14" />
-                            </Grid>
-                            <Grid x:Name="ChipArtistRow"
-                                  Grid.Row="1"
-                                  Margin="0,1,0,1"
-                                  ClipToBounds="True">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <!-- Text-only cube target (like ChipTitleRow). -->
-                                <Grid x:Name="ChipArtistTextHost"
-                                      Height="12"
-                                      ClipToBounds="True"
-                                      VerticalAlignment="Center">
-                                    <TextBlock x:Name="ChipArtistText"
-                                               Text="{Binding Artist}"
-                                               Foreground="#B8C0CC"
-                                               FontSize="9"
-                                               TextTrimming="CharacterEllipsis"
-                                               VerticalAlignment="Center" />
-                                </Grid>
-                                <!-- Same cube clip as ChipExpandedArt / PrimaryArtClip. -->
-                                <Grid x:Name="ChipAppIconClip"
-                                      Grid.Column="1"
-                                      Width="8"
-                                      Height="8"
-                                      Margin="5,0,0,0"
-                                      ClipToBounds="True"
-                                      VerticalAlignment="Center"
-                                      Visibility="{Binding AppIconVisibility}">
-                                    <Image x:Name="ChipAppIcon"
-                                           Source="{Binding AppIcon}"
-                                           Width="8"
-                                           Height="8"
-                                           Stretch="Uniform"
-                                           Opacity="0.9"
-                                           RenderOptions.BitmapScalingMode="HighQuality" />
-                                </Grid>
-                            </Grid>
-                            <!-- Whole row: horizontal shrink/grow on swap (not cube). -->
-                            <Grid x:Name="ChipTimeRow"
-                                  Grid.Row="2"
-                                  ClipToBounds="True">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <ProgressBar x:Name="ChipProgressBar"
-                                             Height="2"
-                                             Minimum="0"
-                                             Maximum="1"
-                                             Value="{Binding Progress, Mode=OneWay}"
-                                             Foreground="{DynamicResource ProgressAccentBrush}"
-                                             Background="{DynamicResource ProgressTrackBrush}"
-                                             BorderThickness="0"
-                                             VerticalAlignment="Center" />
-                                <Grid x:Name="ChipTimeTextHost"
-                                      Grid.Column="1"
-                                      Height="10"
-                                      ClipToBounds="True"
-                                      VerticalAlignment="Center">
-                                    <TextBlock x:Name="ChipTimeText"
-                                               Margin="4,0,0,0"
-                                               VerticalAlignment="Center"
-                                               Foreground="#C8CDD6"
-                                               FontSize="8"
-                                               Text="{Binding TimeText}" />
-                                </Grid>
-                            </Grid>
-                        </Grid>
-                    </StackPanel>
-                </Grid>
-            </Grid>
-            <!-- Between side chips (3+ sources); last chip uses ParkedDivider -->
-            <Border Width="2.5"
-                    Height="28"
-                    CornerRadius="1.25"
-                    Background="#AAFFFFFF"
-                    Margin="6,0,6,0"
-                    VerticalAlignment="Center"
-                    Visibility="{Binding DividerVisibility}" />
-            </StackPanel>
-        </DataTemplate>
-    </Window.Resources>
-
-    <Canvas x:Name="RootCanvas" Background="Transparent">
-        <Border x:Name="WidgetRoot"
-                Width="310"
-                Height="48"
-                Padding="6,2"
-                BorderThickness="0"
-                Background="Transparent">
-            <Grid>
-            <!-- Collapse target: pill icon near tray; content morphs into it on hide -->
-            <Border x:Name="DismissIcon"
-                    Width="28"
-                    Height="28"
-                    CornerRadius="8"
-                    HorizontalAlignment="Right"
-                    VerticalAlignment="Center"
-                    Margin="0,0,2,0"
-                    Background="#66000000"
-                    BorderBrush="#55FFFFFF"
-                    BorderThickness="1"
-                    Opacity="0"
-                    IsHitTestVisible="False"
-                    RenderTransformOrigin="0.5,0.5">
-                <Border.RenderTransform>
-                    <ScaleTransform x:Name="DismissIconScale" ScaleX="0.6" ScaleY="0.6" />
-                </Border.RenderTransform>
-                <Grid>
-                    <Image x:Name="DismissIconArt"
-                           Stretch="UniformToFill"
-                           Opacity="0.92" />
-                    <TextBlock x:Name="DismissIconGlyph"
-                               Text="♪"
-                               FontSize="13"
-                               Foreground="#F5F5F5"
-                               HorizontalAlignment="Center"
-                               VerticalAlignment="Center" />
-                </Grid>
-            </Border>
-            <Grid x:Name="WidgetContent" VerticalAlignment="Center">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-
-                <!-- No clip: play+play left transport must not be clipped -->
-                <Grid Grid.Column="0" ClipToBounds="False">
-                <!-- Movable divider: lyrics|parked | divider | art | meta* -->
-                <Border x:Name="SingleHost"
-                        Background="#01000000"
-                        MouseEnter="OnMarqueeZoneEnter"
-                        MouseLeave="OnMarqueeZoneLeave">
-                    <Grid VerticalAlignment="Center">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                            <!-- No MinWidth: volume grow must shrink meta without overflowing under VU (clips app icon) -->
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-
-                        <!-- Lyrics chip (left of primary), same rail as parked chips -->
-                        <StackPanel x:Name="LyricsChip"
-                                    Orientation="Horizontal"
-                                    VerticalAlignment="Center"
-                                    Visibility="{Binding LyricsPanelVisibility}">
-                            <!-- One block (wrap up to ~3 lines), cube-rolls as a whole on line change. -->
-                            <Border x:Name="LyricsHost"
-                                    Width="200"
-                                    Height="36"
-                                    Margin="0,0,2,0"
-                                    VerticalAlignment="Center"
-                                    ClipToBounds="True"
-                                    Background="Transparent">
-                                <TextBlock x:Name="LyricsCurrentText"
-                                           Text="{Binding LyricsDisplayCurrent}"
-                                           FontFamily="Segoe UI Variable Text, Segoe UI"
-                                           FontSize="11"
-                                           LineHeight="12"
-                                           FontWeight="SemiBold"
-                                           Foreground="#F5F5F5"
-                                           TextWrapping="Wrap"
-                                           TextTrimming="CharacterEllipsis"
-                                           TextAlignment="Left"
-                                           VerticalAlignment="Center"
-                                           RenderTransformOrigin="0.5,1" />
-                            </Border>
-                            <!-- Same chrome as ParkedDivider -->
-                            <Border Width="16.5"
-                                    Height="28"
-                                    Background="Transparent"
-                                    VerticalAlignment="Center">
-                                <Border Width="2.5"
-                                        Height="28"
-                                        CornerRadius="1.25"
-                                        Background="#AAFFFFFF"
-                                        HorizontalAlignment="Center"
-                                        VerticalAlignment="Center"
-                                        IsHitTestVisible="False" />
-                            </Border>
-                        </StackPanel>
-
-                        <!-- Right-aligned: chip unfolds from the divider toward the left -->
-                        <Grid x:Name="ParkedHost"
-                              Grid.Column="1"
-                              Width="0"
-                              ClipToBounds="True"
-                              Opacity="0"
-                              VerticalAlignment="Center">
-                            <ItemsControl x:Name="ParkedList"
-                                          ItemsSource="{Binding SideSessions}"
-                                          ItemTemplate="{StaticResource SessionArtChip}"
-                                          HorizontalAlignment="Right"
-                                          VerticalAlignment="Center">
-                                <ItemsControl.ItemsPanel>
-                                    <ItemsPanelTemplate>
-                                        <StackPanel Orientation="Horizontal" />
-                                    </ItemsPanelTemplate>
-                                </ItemsControl.ItemsPanel>
-                            </ItemsControl>
-                        </Grid>
-
-                        <!-- Full chrome width is the hit target; thin bar centered inside -->
-                        <Border x:Name="ParkedDivider"
-                                Grid.Column="2"
-                                Width="0"
-                                Height="28"
-                                Background="Transparent"
-                                Margin="0"
-                                Opacity="0"
-                                Cursor="Hand"
-                                VerticalAlignment="Center"
-                                MouseLeftButtonUp="OnParkedDividerClick">
-                            <Border Width="2.5"
-                                    Height="28"
-                                    CornerRadius="1.25"
-                                    Background="#AAFFFFFF"
-                                    HorizontalAlignment="Center"
-                                    VerticalAlignment="Center"
-                                    IsHitTestVisible="False" />
+              </Grid>
+              <Button Name="ChipCompactPrevButton" Width="16" Height="36" Padding="0" Margin="0,0,7,0" VerticalAlignment="Center" Style="{StaticResource CompactMediaButton}" Command="{Binding PreviousCommand}">
+                <controls:TransportIcon Width="7" Height="7" Foreground="#F2F4F7" Kind="{Binding PreviousIconKind}" Seconds="{Binding SeekSeconds}" />
+              </Button>
+              <Grid Name="ChipCompactArtClip" Width="28" Height="36" ClipToBounds="True" VerticalAlignment="Center">
+                <Button Name="ChipCompactArtButton" Width="28" Height="36" HorizontalAlignment="Right" Focusable="False" Cursor="Hand" Command="{Binding ToggleCommand}" ToolTip="{Binding SourceName}">
+                  <Control.Template>
+                    <ControlTemplate TargetType="{x:Type Button}">
+                      <Border Background="#00FFFFFF">
+                        <Border Name="Bd" Width="28" Height="28" CornerRadius="4" ClipToBounds="True" Background="#44000000" HorizontalAlignment="Center" VerticalAlignment="Center">
+                          <Grid>
+                            <Image Stretch="UniformToFill" Source="{Binding Artwork}" />
+                            <Border Background="#88000000" />
+                            <TextBlock Foreground="#F5F5F5" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Text="{Binding OverlayGlyph}" />
+                          </Grid>
                         </Border>
-
-                        <!-- Clip host: volume open shrinks art toward the right (into meta/VU) -->
-                        <Grid x:Name="PrimaryArtClip"
-                              Grid.Column="3"
-                              Width="28"
-                              ClipToBounds="True"
-                              VerticalAlignment="Center">
-                            <Border x:Name="PrimaryArtHost"
-                                    Width="28"
-                                    Height="28"
-                                    HorizontalAlignment="Right"
-                                    CornerRadius="4"
-                                    ClipToBounds="True"
-                                    Background="#44000000">
-                                <Grid>
-                                    <TextBlock x:Name="ArtworkPlaceholder"
-                                               Text="♪"
-                                               FontSize="12"
-                                               Foreground="#CCFFFFFF"
-                                               HorizontalAlignment="Center"
-                                               VerticalAlignment="Center" />
-                                    <Image Source="{Binding Artwork}" Stretch="UniformToFill" />
-                                </Grid>
-                            </Border>
-                        </Grid>
-
-                        <Grid x:Name="PrimaryMetaHost"
-                              Grid.Column="4"
-                              Margin="5,0,0,0"
-                              Background="#01000000"
-                              VerticalAlignment="Center">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-
-                            <controls:MarqueeText x:Name="TitleMarquee"
-                                                  Text="{Binding Title}"
-                                                  FontSize="11"
-                                                  FontWeight="SemiBold"
-                                                  Foreground="#F5F5F5"
-                                                  Height="14"
-                                                  ClipToBounds="True" />
-
-                            <!-- Artist * shrinks; SourceSlot Auto (icon) keeps space — same idea as chip meta -->
-                            <Grid x:Name="PrimaryArtistRow"
-                                  Grid.Row="1"
-                                  Margin="0,1,0,1"
-                                  ClipToBounds="True">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <!-- Text-only cube target (like TitleMarquee). -->
-                                <Grid x:Name="PrimaryArtistTextHost"
-                                      Height="12"
-                                      ClipToBounds="True"
-                                      VerticalAlignment="Center">
-                                    <TextBlock x:Name="ArtistText"
-                                               Text="{Binding Artist}"
-                                               Foreground="#B8C0CC"
-                                               FontSize="9"
-                                               TextTrimming="CharacterEllipsis"
-                                               VerticalAlignment="Center">
-                                        <TextBlock.Effect>
-                                            <DropShadowEffect BlurRadius="3" ShadowDepth="0" Opacity="0.55" Color="#000000" />
-                                        </TextBlock.Effect>
-                                    </TextBlock>
-                                </Grid>
-                                <StackPanel x:Name="SourceSlot"
-                                            Grid.Column="1"
-                                            Orientation="Horizontal"
-                                            Margin="5,0,0,0"
-                                            VerticalAlignment="Center">
-                                    <!-- Same cube clip as PrimaryArtClip. -->
-                                    <Grid x:Name="SourceAppIconClip"
-                                          Width="8"
-                                          Height="8"
-                                          ClipToBounds="True"
-                                          VerticalAlignment="Center"
-                                          Visibility="{Binding AppIconVisibility}">
-                                        <Image x:Name="SourceAppIcon"
-                                               Source="{Binding AppIcon}"
-                                               Width="8"
-                                               Height="8"
-                                               Stretch="Uniform"
-                                               Opacity="0.9"
-                                               RenderOptions.BitmapScalingMode="HighQuality" />
-                                    </Grid>
-                                    <Grid x:Name="SourceNameHost"
-                                          ClipToBounds="True"
-                                          VerticalAlignment="Center">
-                                        <TextBlock x:Name="SourceText"
-                                                   Text="{Binding SourceName}"
-                                                   Foreground="#B8C0CC"
-                                                   FontSize="8"
-                                                   Margin="3,0,0,0"
-                                                   VerticalAlignment="Center"
-                                                   Visibility="{Binding SourceLabelVisibility}">
-                                            <TextBlock.Effect>
-                                                <DropShadowEffect BlurRadius="3" ShadowDepth="0" Opacity="0.55" Color="#000000" />
-                                            </TextBlock.Effect>
-                                        </TextBlock>
-                                    </Grid>
-                                </StackPanel>
-                            </Grid>
-
-                            <!-- Whole row: horizontal shrink/grow on swap (not cube). -->
-                            <Grid x:Name="PrimaryTimeRow"
-                                  Grid.Row="2"
-                                  ClipToBounds="True">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <ProgressBar x:Name="ProgressBar"
-                                             Height="2"
-                                             Minimum="0"
-                                             Maximum="1"
-                                             Value="{Binding Progress, Mode=OneWay}"
-                                             Foreground="{DynamicResource ProgressAccentBrush}"
-                                             Background="{DynamicResource ProgressTrackBrush}"
-                                             BorderThickness="0"
-                                             VerticalAlignment="Center" />
-                                <Grid x:Name="TimeTextHost"
-                                      Grid.Column="1"
-                                      Height="10"
-                                      ClipToBounds="True"
-                                      VerticalAlignment="Center">
-                                    <TextBlock x:Name="TimeText"
-                                               Margin="4,0,0,0"
-                                               VerticalAlignment="Center"
-                                               Foreground="#C8CDD6"
-                                               FontSize="8"
-                                               Text="{Binding TimeText}" />
-                                </Grid>
-                            </Grid>
-                        </Grid>
-                    </Grid>
-                </Border>
+                      </Border>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="UIElement.IsMouseOver" Value="True">
+                          <Setter TargetName="Bd" Property="UIElement.Opacity" Value="0.9" />
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </Control.Template>
+                </Button>
+              </Grid>
+              <Button Name="ChipCompactNextButton" Width="16" Height="36" Padding="0" Margin="7,0,0,0" VerticalAlignment="Center" Style="{StaticResource CompactMediaButton}" Command="{Binding NextCommand}">
+                <controls:TransportIcon Width="7" Height="7" Foreground="#F2F4F7" Kind="{Binding NextIconKind}" Seconds="{Binding SeekSeconds}" />
+              </Button>
+            </StackPanel>
+            <Grid VerticalAlignment="Center" HorizontalAlignment="Left" Opacity="{Binding ExpandedLayerOpacity}" Visibility="{Binding ExpandedChromeVisibility}">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                <Grid Name="ChipExpandedPrevClip" Width="16" Height="36" ClipToBounds="True" VerticalAlignment="Center">
+                  <Button Name="ChipExpandedPrev" Width="16" Height="36" Padding="0" VerticalAlignment="Center" HorizontalAlignment="Center" Style="{StaticResource CompactMediaButton}" Command="{Binding PreviousCommand}">
+                    <controls:TransportIcon Width="8" Height="8" Foreground="#F2F4F7" Kind="{Binding PreviousIconKind}" Seconds="{Binding SeekSeconds}" />
+                  </Button>
                 </Grid>
-
-                <!-- VU: 6px (3x) from text block, 2px to volume like transport -->
-                <Grid x:Name="VuHost"
-                      Grid.Column="1"
-                      Width="8"
-                      Height="24"
-                      Margin="6,0,2,0"
-                      VerticalAlignment="Center">
-                    <Border CornerRadius="2" Opacity="0.95">
-                        <Border.Background>
-                            <LinearGradientBrush StartPoint="0,1" EndPoint="0,0">
-                                <GradientStop Color="#22C55E" Offset="0" />
-                                <GradientStop Color="#22C55E" Offset="0.55" />
-                                <GradientStop Color="#EAB308" Offset="0.78" />
-                                <GradientStop Color="#EF4444" Offset="1" />
-                            </LinearGradientBrush>
-                        </Border.Background>
-                    </Border>
-                    <Border VerticalAlignment="Top"
-                            Height="{Binding PeakCoverHeight}"
-                            Background="#D0121212"
-                            CornerRadius="2,2,0,0"
-                            IsHitTestVisible="False" />
+                <Button Name="ChipExpandedPlay" Width="22" Height="36" Margin="1,0" VerticalAlignment="Center" Style="{StaticResource PlayPauseButton}" Command="{Binding ToggleCommand}">
+                  <controls:PlayPauseIcon Width="9" Height="9" Foreground="#F2F4F7" IsPlaying="{Binding IsPlaying}" />
+                </Button>
+                <Grid Name="ChipExpandedNextClip" Width="16" Height="36" Margin="0,0,4,0" ClipToBounds="True" VerticalAlignment="Center">
+                  <Button Name="ChipExpandedNext" Width="16" Height="36" Padding="0" VerticalAlignment="Center" HorizontalAlignment="Center" Style="{StaticResource CompactMediaButton}" Command="{Binding NextCommand}">
+                    <controls:TransportIcon Width="8" Height="8" Foreground="#F2F4F7" Kind="{Binding NextIconKind}" Seconds="{Binding SeekSeconds}" />
+                  </Button>
                 </Grid>
-
-                <!-- Volume: slider opens LEFT of speaker; mute replaces speaker in place (like chip) -->
-                <Grid x:Name="VolumeHost"
-                      Grid.Column="2"
-                      Width="16"
-                      Height="16"
-                      Margin="0,0,2,0"
-                      ClipToBounds="True"
-                      VerticalAlignment="Center">
-                    <StackPanel x:Name="VolumePanel"
-                                Orientation="Horizontal"
-                                HorizontalAlignment="Right"
-                                VerticalAlignment="Center">
-                        <Slider x:Name="VolumeSlider"
-                                Width="54"
-                                Margin="0,0,2,0"
-                                Style="{StaticResource VolumeSlider}"
-                                IsEnabled="{Binding CanControlVolume}"
-                                Value="{Binding Volume, Mode=TwoWay}" />
-                        <Button x:Name="VolumeButton"
-                                Width="16"
-                                Height="16"
-                                Padding="0"
-                                VerticalAlignment="Center"
-                                IsEnabled="{Binding CanControlVolume}">
-                            <Button.Style>
-                                <Style TargetType="Button" BasedOn="{StaticResource CompactMediaButton}">
-                                    <Setter Property="Width" Value="16" />
-                                    <Setter Property="Height" Value="16" />
-                                    <Setter Property="MinHeight" Value="16" />
-                                    <Setter Property="FontSize" Value="10" />
-                                    <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
-                                    <Setter Property="Padding" Value="0,1,0,0" />
-                                    <Setter Property="Content" Value="{Binding VolumeGlyph}" />
-                                    <Setter Property="Command" Value="{Binding ToggleVolumeCommand}" />
-                                    <Setter Property="Foreground" Value="#F2F4F7" />
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding IsVolumeEditorOpen}" Value="True">
-                                            <Setter Property="Content" Value="{Binding MuteGlyph}" />
-                                            <Setter Property="Command" Value="{Binding ToggleMuteCommand}" />
-                                        </DataTrigger>
-                                        <MultiDataTrigger>
-                                            <MultiDataTrigger.Conditions>
-                                                <Condition Binding="{Binding IsVolumeEditorOpen}" Value="True" />
-                                                <Condition Binding="{Binding IsEffectivelyMuted}" Value="True" />
-                                            </MultiDataTrigger.Conditions>
-                                            <Setter Property="Foreground" Value="#EF4444" />
-                                        </MultiDataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Button.Style>
-                        </Button>
-                    </StackPanel>
-                </Grid>
-
-                <!-- Transport: width-clip hosts for pause+play volume steal (art/play/next). -->
-                <StackPanel x:Name="TransportHost"
-                            Grid.Column="3"
-                            Orientation="Horizontal"
-                            VerticalAlignment="Center">
-                    <Grid x:Name="PreviousTransportClip"
-                          Width="16"
-                          Height="16"
-                          ClipToBounds="True"
-                          VerticalAlignment="Center">
-                        <Button x:Name="PreviousButton"
-                                Style="{StaticResource CompactMediaButton}"
-                                Width="16"
-                                Height="16"
-                                MinHeight="16"
-                                VerticalAlignment="Center"
-                                HorizontalAlignment="Center"
-                                Command="{Binding PreviousCommand}">
-                            <controls:TransportIcon x:Name="PreviousIcon"
-                                                      Kind="{Binding PreviousIconKind}"
-                                                      Seconds="{Binding SeekSeconds}"
-                                                      Foreground="#F2F4F7" />
-                        </Button>
-                    </Grid>
-                    <Grid x:Name="PlayPauseTransportClip"
-                          Margin="2,0,0,0"
-                          ClipToBounds="True"
-                          VerticalAlignment="Center">
-                        <Button x:Name="PlayPauseTransportButton"
-                                Style="{StaticResource PlayPauseButton}"
-                                Width="28"
-                                Height="28"
-                                MinHeight="28"
-                                Command="{Binding PlayPauseCommand}"
-                                HorizontalAlignment="Right"
-                                VerticalAlignment="Center">
-                            <controls:PlayPauseIcon Width="11"
-                                                    Height="11"
-                                                    IsPlaying="{Binding IsPlaying}"
-                                                    Foreground="#F2F4F7" />
-                        </Button>
-                    </Grid>
-                    <Grid x:Name="NextTransportClip"
-                          Width="16"
-                          Height="16"
-                          ClipToBounds="True"
-                          VerticalAlignment="Center">
-                        <Button x:Name="NextTransportButton"
-                                Style="{StaticResource CompactMediaButton}"
-                                Width="16"
-                                Height="16"
-                                MinHeight="16"
-                                VerticalAlignment="Center"
-                                HorizontalAlignment="Center"
-                                Command="{Binding NextCommand}">
-                            <controls:TransportIcon x:Name="NextIcon"
-                                                      Kind="{Binding NextIconKind}"
-                                                      Seconds="{Binding SeekSeconds}"
-                                                      Foreground="#F2F4F7" />
-                        </Button>
-                    </Grid>
+              </StackPanel>
+              <Grid Name="ChipVolumeHostExpanded" Column="1" Width="14" Height="16" Margin="0,0,4,0" ClipToBounds="True" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
+                  <Button Name="ChipVolumeButton" Width="14" Height="16" Padding="0" IsEnabled="{Binding CanControlVolume}">
+                    <FrameworkElement.Style>
+                      <Style TargetType="{x:Type Button}" BasedOn="{StaticResource CompactMediaButton}">
+                        <Setter Property="Width" Value="14" />
+                        <Setter Property="Height" Value="16" />
+                        <Setter Property="MinHeight" Value="16" />
+                        <Setter Property="FontSize" Value="9" />
+                        <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
+                        <Setter Property="Padding" Value="0,1,0,0" />
+                        <Setter Property="Content" Value="{Binding VolumeGlyph}" />
+                        <Setter Property="Command" Value="{Binding ToggleVolumeCommand}" />
+                        <Setter Property="Foreground" Value="#F2F4F7" />
+                        <Style.Triggers>
+                          <DataTrigger Value="True" Binding="{Binding IsVolumeEditorOpen}">
+                            <Setter Property="Content" Value="{Binding MuteGlyph}" />
+                            <Setter Property="Command" Value="{Binding ToggleMuteCommand}" />
+                          </DataTrigger>
+                          <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                              <Condition Value="True" Binding="{Binding IsVolumeEditorOpen}" />
+                              <Condition Value="True" Binding="{Binding IsEffectivelyMuted}" />
+                            </MultiDataTrigger.Conditions>
+                            <Setter Property="Foreground" Value="#EF4444" />
+                          </MultiDataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </FrameworkElement.Style>
+                  </Button>
+                  <Slider Name="ChipVolumeSlider" Width="48" Margin="2,0,0,0" Opacity="0" IsHitTestVisible="False" Style="{StaticResource VolumeSlider}" IsEnabled="{Binding CanControlVolume}" Value="{Binding Volume, Mode=TwoWay}" />
                 </StackPanel>
+              </Grid>
+              <StackPanel Name="ChipMediaShift" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                <Grid Width="6" Height="22" Margin="0,0,6,0" VerticalAlignment="Center">
+                  <Border CornerRadius="2" Opacity="0.95">
+                    <Border.Background>
+                      <LinearGradientBrush StartPoint="0,1" EndPoint="0,0">
+                        <GradientStop Color="#22C55E" Offset="0" />
+                        <GradientStop Color="#22C55E" Offset="0.55" />
+                        <GradientStop Color="#EAB308" Offset="0.78" />
+                        <GradientStop Color="#EF4444" Offset="1" />
+                      </LinearGradientBrush>
+                    </Border.Background>
+                  </Border>
+                  <Border VerticalAlignment="Top" Background="#D0121212" CornerRadius="2,2,0,0" IsHitTestVisible="False" Height="{Binding PeakCoverHeight}" />
+                </Grid>
+                <Grid Name="ChipExpandedArtClip" Width="28" Height="28" ClipToBounds="True" VerticalAlignment="Center">
+                  <Border Name="ChipExpandedArt" Width="28" Height="28" HorizontalAlignment="Right" CornerRadius="4" ClipToBounds="True" Background="#44000000">
+                    <Grid>
+                      <TextBlock Text="♪" FontSize="12" Foreground="#CCFFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                      <Image Stretch="UniformToFill" Source="{Binding Artwork}" />
+                    </Grid>
+                  </Border>
+                </Grid>
+                <Grid Name="ChipMetaHost" Width="0" Margin="6,0,0,0" VerticalAlignment="Center">
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                  </Grid.RowDefinitions>
+                  <Grid Name="ChipTitleRow" ClipToBounds="True">
+                    <controls:MarqueeText FontSize="11" FontWeight="SemiBold" Foreground="#F5F5F5" Height="14" Text="{Binding Title}" />
+                  </Grid>
+                  <Grid Name="ChipArtistRow" Row="1" Margin="0,1,0,1" ClipToBounds="True">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*" />
+                      <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid Name="ChipArtistTextHost" Height="12" ClipToBounds="True" VerticalAlignment="Center">
+                      <TextBlock Name="ChipArtistText" Foreground="#B8C0CC" FontSize="9" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Text="{Binding Artist}" />
+                    </Grid>
+                    <Grid Name="ChipAppIconClip" Column="1" Width="8" Height="8" Margin="5,0,0,0" ClipToBounds="True" VerticalAlignment="Center" Visibility="{Binding AppIconVisibility}">
+                      <Image Name="ChipAppIcon" Width="8" Height="8" Stretch="Uniform" Opacity="0.9" RenderOptions.BitmapScalingMode="HighQuality" Source="{Binding AppIcon}" />
+                    </Grid>
+                  </Grid>
+                  <Grid Name="ChipTimeRow" Row="2" ClipToBounds="True">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*" />
+                      <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ProgressBar Name="ChipProgressBar" Height="2" Minimum="0" Maximum="1" Foreground="{DynamicResource ProgressAccentBrush}" Background="{DynamicResource ProgressTrackBrush}" BorderThickness="0" VerticalAlignment="Center" Value="{Binding Progress, Mode=OneWay}" />
+                    <Grid Name="ChipTimeTextHost" Column="1" Height="10" ClipToBounds="True" VerticalAlignment="Center">
+                      <TextBlock Name="ChipTimeText" Margin="4,0,0,0" VerticalAlignment="Center" Foreground="#C8CDD6" FontSize="8" Text="{Binding TimeText}" />
+                    </Grid>
+                  </Grid>
+                </Grid>
+              </StackPanel>
             </Grid>
-            <!-- Primary swap: snapshots of the old frame fly out here -->
-            <Canvas x:Name="SwapOverlay"
-                    IsHitTestVisible="False"
-                    ClipToBounds="True" />
-            </Grid>
+          </Grid>
+        </StackPanel>
+      </DataTemplate>
+    </ResourceDictionary>
+  </FrameworkElement.Resources>
+  <Canvas Name="RootCanvas" Background="#00FFFFFF">
+    <Border Name="WidgetRoot" Width="310" Height="48" Padding="6,2" BorderThickness="0" Background="#00FFFFFF">
+      <Grid>
+        <Border Name="DismissIcon" Width="28" Height="28" CornerRadius="8" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,2,0" Background="#66000000" BorderBrush="#55FFFFFF" BorderThickness="1" Opacity="0" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5">
+          <UIElement.RenderTransform>
+            <ScaleTransform x:Name="DismissIconScale" ScaleX="0.6" ScaleY="0.6" />
+          </UIElement.RenderTransform>
+          <Grid>
+            <Image Name="DismissIconArt" Stretch="UniformToFill" Opacity="0.92" />
+            <TextBlock Name="DismissIconGlyph" Text="♪" FontSize="13" Foreground="#F5F5F5" HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Grid>
         </Border>
-    </Canvas>
+        <Grid Name="WidgetContent" VerticalAlignment="Center">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+          <Grid Column="0" ClipToBounds="False">
+            <Border Name="SingleHost" Background="#01000000" MouseEnter="OnMarqueeZoneEnter" MouseLeave="OnMarqueeZoneLeave">
+              <Grid VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid Name="LyricsRailHost" Width="0" ClipToBounds="True" Opacity="0" IsHitTestVisible="False" VerticalAlignment="Center">
+                  <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Border Name="LyricsHost" Width="200" Height="44" Margin="0,0,2,0" VerticalAlignment="Center" ClipToBounds="True" Background="#00FFFFFF">
+                      <StackPanel Name="LyricsStack" VerticalAlignment="Center">
+                        <TextBlock Name="LyricsCurrentText" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="9" LineHeight="10" FontWeight="SemiBold" Foreground="#F5F5F5" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" TextAlignment="Right" VerticalAlignment="Center" MaxHeight="30" RenderTransformOrigin="0.5,1" Text="{Binding LyricsDisplayCurrent}" />
+                        <TextBlock Name="LyricsNextText" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="7" LineHeight="10" FontWeight="SemiBold" Foreground="#7A828E" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" TextAlignment="Right" Margin="0,1,0,0" Height="10" Visibility="Collapsed" RenderTransformOrigin="0.5,1" Text="{Binding LyricsNextLine}" />
+                      </StackPanel>
+                    </Border>
+                    <Border Width="16.5" Height="28" Background="#00FFFFFF" VerticalAlignment="Center">
+                      <Border Width="2.5" Height="28" CornerRadius="1.25" Background="#AAFFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
+                    </Border>
+                  </StackPanel>
+                </Grid>
+                <Grid Name="ParkedHost" Column="1" Width="0" ClipToBounds="True" Opacity="0" VerticalAlignment="Center">
+                  <ItemsControl Name="ParkedList" ItemTemplate="{StaticResource SessionArtChip}" HorizontalAlignment="Right" VerticalAlignment="Center" ItemsSource="{Binding SideSessions}">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate>
+                        <StackPanel Orientation="Horizontal" />
+                      </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                  </ItemsControl>
+                </Grid>
+                <Border Name="ParkedDivider" Grid.Column="2" Width="0" Height="28" Background="#00FFFFFF" Margin="0" Opacity="0" Cursor="Hand" VerticalAlignment="Center" MouseLeftButtonUp="OnParkedDividerClick">
+                  <Border Width="2.5" Height="28" CornerRadius="1.25" Background="#AAFFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
+                </Border>
+                <Grid Name="PrimaryArtClip" Column="3" Width="28" ClipToBounds="True" VerticalAlignment="Center">
+                  <Border Name="PrimaryArtHost" Width="28" Height="28" HorizontalAlignment="Right" CornerRadius="4" ClipToBounds="True" Background="#44000000">
+                    <Grid>
+                      <TextBlock Name="ArtworkPlaceholder" Text="♪" FontSize="12" Foreground="#CCFFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                      <Image Stretch="UniformToFill" Source="{Binding Artwork}" />
+                    </Grid>
+                  </Border>
+                </Grid>
+                <Grid Name="PrimaryMetaHost" Column="4" Margin="5,0,0,0" Background="#01000000" VerticalAlignment="Center">
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                  </Grid.RowDefinitions>
+                  <controls:MarqueeText x:Name="TitleMarquee" FontSize="11" FontWeight="SemiBold" Foreground="#F5F5F5" Height="14" ClipToBounds="True" Text="{Binding Title}" />
+                  <Grid Name="PrimaryArtistRow" Row="1" Margin="0,1,0,1" ClipToBounds="True">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*" />
+                      <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid Name="PrimaryArtistTextHost" Height="12" ClipToBounds="True" VerticalAlignment="Center">
+                      <TextBlock Name="ArtistText" Foreground="#B8C0CC" FontSize="9" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Text="{Binding Artist}">
+                        <UIElement.Effect>
+                          <DropShadowEffect BlurRadius="3" ShadowDepth="0" Opacity="0.55" Color="#000000" />
+                        </UIElement.Effect>
+                      </TextBlock>
+                    </Grid>
+                    <StackPanel Name="SourceSlot" Grid.Column="1" Orientation="Horizontal" Margin="5,0,0,0" VerticalAlignment="Center">
+                      <Grid Name="SourceAppIconClip" Width="8" Height="8" ClipToBounds="True" VerticalAlignment="Center" Visibility="{Binding AppIconVisibility}">
+                        <Image Name="SourceAppIcon" Width="8" Height="8" Stretch="Uniform" Opacity="0.9" RenderOptions.BitmapScalingMode="HighQuality" Source="{Binding AppIcon}" />
+                      </Grid>
+                      <Grid Name="SourceNameHost" ClipToBounds="True" VerticalAlignment="Center">
+                        <TextBlock Name="SourceText" Foreground="#B8C0CC" FontSize="8" Margin="3,0,0,0" VerticalAlignment="Center" Text="{Binding SourceName}" Visibility="{Binding SourceLabelVisibility}">
+                          <UIElement.Effect>
+                            <DropShadowEffect BlurRadius="3" ShadowDepth="0" Opacity="0.55" Color="#000000" />
+                          </UIElement.Effect>
+                        </TextBlock>
+                      </Grid>
+                    </StackPanel>
+                  </Grid>
+                  <Grid Name="PrimaryTimeRow" Row="2" ClipToBounds="True">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*" />
+                      <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ProgressBar Name="ProgressBar" Height="2" Minimum="0" Maximum="1" Foreground="{DynamicResource ProgressAccentBrush}" Background="{DynamicResource ProgressTrackBrush}" BorderThickness="0" VerticalAlignment="Center" Value="{Binding Progress, Mode=OneWay}" />
+                    <Grid Name="TimeTextHost" Column="1" Height="10" ClipToBounds="True" VerticalAlignment="Center">
+                      <TextBlock Name="TimeText" Margin="4,0,0,0" VerticalAlignment="Center" Foreground="#C8CDD6" FontSize="8" Text="{Binding TimeText}" />
+                    </Grid>
+                  </Grid>
+                </Grid>
+              </Grid>
+            </Border>
+          </Grid>
+          <Grid Name="VuHost" Column="1" Width="8" Height="24" Margin="6,0,2,0" VerticalAlignment="Center">
+            <Border CornerRadius="2" Opacity="0.95">
+              <Border.Background>
+                <LinearGradientBrush StartPoint="0,1" EndPoint="0,0">
+                  <GradientStop Color="#22C55E" Offset="0" />
+                  <GradientStop Color="#22C55E" Offset="0.55" />
+                  <GradientStop Color="#EAB308" Offset="0.78" />
+                  <GradientStop Color="#EF4444" Offset="1" />
+                </LinearGradientBrush>
+              </Border.Background>
+            </Border>
+            <Border VerticalAlignment="Top" Background="#D0121212" CornerRadius="2,2,0,0" IsHitTestVisible="False" Height="{Binding PeakCoverHeight}" />
+          </Grid>
+          <Grid Name="VolumeHost" Column="2" Width="16" Height="16" Margin="0,0,2,0" ClipToBounds="True" VerticalAlignment="Center">
+            <StackPanel Name="VolumePanel" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+              <Slider Name="VolumeSlider" Width="54" Margin="0,0,2,0" Style="{StaticResource VolumeSlider}" IsEnabled="{Binding CanControlVolume}" Value="{Binding Volume, Mode=TwoWay}" />
+              <Button Name="VolumeButton" Width="16" Height="16" Padding="0" VerticalAlignment="Center" IsEnabled="{Binding CanControlVolume}">
+                <FrameworkElement.Style>
+                  <Style BasedOn="{StaticResource CompactMediaButton}" TargetType="{x:Type Button}">
+                    <Setter Property="Width" Value="16" />
+                    <Setter Property="Height" Value="16" />
+                    <Setter Property="MinHeight" Value="16" />
+                    <Setter Property="FontSize" Value="10" />
+                    <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
+                    <Setter Property="Padding" Value="0,1,0,0" />
+                    <Setter Property="Content" Value="{Binding VolumeGlyph}" />
+                    <Setter Property="Command" Value="{Binding ToggleVolumeCommand}" />
+                    <Setter Property="Foreground" Value="#F2F4F7" />
+                    <Style.Triggers>
+                      <DataTrigger Value="True" Binding="{Binding IsVolumeEditorOpen}">
+                        <Setter Property="Content" Value="{Binding MuteGlyph}" />
+                        <Setter Property="Command" Value="{Binding ToggleMuteCommand}" />
+                      </DataTrigger>
+                      <MultiDataTrigger>
+                        <MultiDataTrigger.Conditions>
+                          <Condition Value="True" Binding="{Binding IsVolumeEditorOpen}" />
+                          <Condition Value="True" Binding="{Binding IsEffectivelyMuted}" />
+                        </MultiDataTrigger.Conditions>
+                        <Setter Property="Foreground" Value="#EF4444" />
+                      </MultiDataTrigger>
+                    </Style.Triggers>
+                  </Style>
+                </FrameworkElement.Style>
+              </Button>
+            </StackPanel>
+          </Grid>
+          <StackPanel Name="TransportHost" Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+            <Grid Name="PreviousTransportClip" Width="16" Height="16" ClipToBounds="True" VerticalAlignment="Center">
+              <Button Name="PreviousButton" Style="{StaticResource CompactMediaButton}" Width="16" Height="16" MinHeight="16" VerticalAlignment="Center" HorizontalAlignment="Center" Command="{Binding PreviousCommand}">
+                <controls:TransportIcon x:Name="PreviousIcon" Foreground="#F2F4F7" Kind="{Binding PreviousIconKind}" Seconds="{Binding SeekSeconds}" />
+              </Button>
+            </Grid>
+            <Grid Name="PlayPauseTransportClip" Margin="2,0,0,0" ClipToBounds="True" VerticalAlignment="Center">
+              <Button Name="PlayPauseTransportButton" Style="{StaticResource PlayPauseButton}" Width="28" Height="28" MinHeight="28" HorizontalAlignment="Right" VerticalAlignment="Center" Command="{Binding PlayPauseCommand}">
+                <controls:PlayPauseIcon Width="11" Height="11" Foreground="#F2F4F7" IsPlaying="{Binding IsPlaying}" />
+              </Button>
+            </Grid>
+            <Grid Name="NextTransportClip" Width="16" Height="16" ClipToBounds="True" VerticalAlignment="Center">
+              <Button Name="NextTransportButton" Style="{StaticResource CompactMediaButton}" Width="16" Height="16" MinHeight="16" VerticalAlignment="Center" HorizontalAlignment="Center" Command="{Binding NextCommand}">
+                <controls:TransportIcon x:Name="NextIcon" Foreground="#F2F4F7" Kind="{Binding NextIconKind}" Seconds="{Binding SeekSeconds}" />
+              </Button>
+            </Grid>
+          </StackPanel>
+        </Grid>
+        <Canvas Name="SwapOverlay" IsHitTestVisible="False" ClipToBounds="True" />
+      </Grid>
+    </Border>
+  </Canvas>
 </Window>

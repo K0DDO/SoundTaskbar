@@ -11,7 +11,24 @@ internal static class MediaKindHelper
         bool canSkipNext,
         bool canSeek)
     {
+        // Dedicated music apps win even when hosted in a browser-like id.
+        if (IsKnownMusicAppId(appId))
+        {
+            return false;
+        }
+
         if (playbackType == MediaPlaybackType.Video)
+        {
+            return true;
+        }
+
+        if (IsKnownVideoAppId(appId))
+        {
+            return true;
+        }
+
+        // Browsers often report Music for YouTube/etc. — still treat as video for lyrics/seek.
+        if (IsBrowserAppId(appId))
         {
             return true;
         }
@@ -21,25 +38,6 @@ internal static class MediaKindHelper
             return false;
         }
 
-        if (IsKnownMusicAppId(appId))
-        {
-            return false;
-        }
-
-        if (IsKnownVideoAppId(appId))
-        {
-            return true;
-        }
-
-        var id = (appId ?? string.Empty).ToLowerInvariant();
-
-        // Browsers almost always host video when SMTC is active.
-        if (IsBrowser(id))
-        {
-            return true;
-        }
-
-        // Seek-only controls are typical for video players.
         if (canSeek && !canSkipPrevious && !canSkipNext)
         {
             return true;
@@ -82,17 +80,14 @@ internal static class MediaKindHelper
             "potplayer",
             "wmplayer");
 
+    public static bool IsBrowserAppId(string? appId) =>
+        IsBrowser((appId ?? string.Empty).ToLowerInvariant());
+
+    public static bool IsTransientMediaAppId(string? appId) =>
+        IsBrowserAppId(appId) || IsKnownVideoAppId(appId);
+
     private static bool IsBrowser(string id) =>
-        ContainsAny(
-            id,
-            "chrome",
-            "msedge",
-            "microsoftedge",
-            "firefox",
-            "mozilla",
-            "opera",
-            "brave",
-            "vivaldi");
+        ContainsAny(id, "chrome", "msedge", "microsoftedge", "firefox", "mozilla", "opera", "brave", "vivaldi");
 
     private static bool ContainsAny(string value, params string[] needles)
     {
