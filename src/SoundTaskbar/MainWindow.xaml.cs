@@ -369,8 +369,7 @@ public partial class MainWindow : Window
                 AnimateWidgetVisibility(_viewModel.HasSession);
             }
         }
-        else if (e.PropertyName == nameof(MediaViewModel.DesiredWidgetWidth) ||
-                 e.PropertyName == nameof(MediaViewModel.LyricsRailWidth))
+        else if (e.PropertyName == nameof(MediaViewModel.DesiredWidgetWidth))
         {
             if (_taskbarHost is not null && _playPlayClock is null)
             {
@@ -1346,7 +1345,7 @@ public partial class MainWindow : Window
         // Lyrics chip sits on the left like a parked chip — keep its rail in the shell so
         // primary art/title are not crushed when ParkedReveal → 0.
         var trim = MediaViewModel.PausePlayTrim + (_playPlayOpen ? MediaViewModel.PlayPlayExtraTrim : 0);
-        var lyricsRail = _viewModel.IsLyricsMode ? _viewModel.LyricsRailWidth : 0;
+        var lyricsRail = _viewModel.IsLyricsMode ? MediaViewModel.LyricsRailWidth : 0;
         var shell = MediaViewModel.SoloWidgetWidth + lyricsRail +
                     p * (_parkedChipTarget + MediaViewModel.PausePlayDividerChrome - trim);
         if (_taskbarHost is not null)

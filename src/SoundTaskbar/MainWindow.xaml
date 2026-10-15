@@ -616,11 +616,11 @@
                                     VerticalAlignment="Center"
                                     Visibility="{Binding LyricsPanelVisibility}">
                             <Grid x:Name="LyricsHost"
-                                  Width="{Binding LyricsHostWidth}"
-                                  MinWidth="80"
+                                  Width="200"
+                                  Height="36"
                                   Margin="0,0,2,0"
                                   VerticalAlignment="Center"
-                                  ClipToBounds="False">
+                                  ClipToBounds="True">
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="*" />
                                     <RowDefinition Height="Auto" />
@@ -631,8 +631,11 @@
                                            Text="{Binding LyricsPrevLine}"
                                            FontFamily="Segoe UI Variable Text, Segoe UI"
                                            FontSize="8"
+                                           LineHeight="10"
                                            Foreground="#66B8C0CC"
-                                           TextWrapping="NoWrap"
+                                           TextWrapping="Wrap"
+                                           TextTrimming="CharacterEllipsis"
+                                           TextAlignment="Left"
                                            VerticalAlignment="Bottom"
                                            Opacity="0.85" />
                                 <TextBlock x:Name="LyricsCurrentText"
@@ -640,9 +643,12 @@
                                            Text="{Binding LyricsDisplayCurrent}"
                                            FontFamily="Segoe UI Variable Text, Segoe UI"
                                            FontSize="11"
+                                           LineHeight="13"
                                            FontWeight="SemiBold"
                                            Foreground="#F5F5F5"
-                                           TextWrapping="NoWrap"
+                                           TextWrapping="Wrap"
+                                           TextTrimming="CharacterEllipsis"
+                                           TextAlignment="Left"
                                            Margin="0,1"
                                            VerticalAlignment="Center" />
                                 <TextBlock x:Name="LyricsNextText"
@@ -650,8 +656,11 @@
                                            Text="{Binding LyricsNextLine}"
                                            FontFamily="Segoe UI Variable Text, Segoe UI"
                                            FontSize="8"
+                                           LineHeight="10"
                                            Foreground="#66B8C0CC"
-                                           TextWrapping="NoWrap"
+                                           TextWrapping="Wrap"
+                                           TextTrimming="CharacterEllipsis"
+                                           TextAlignment="Left"
                                            VerticalAlignment="Top"
                                            Opacity="0.85" />
                             </Grid>
