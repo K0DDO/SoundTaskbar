@@ -550,7 +550,7 @@ public partial class MainWindow : Window
 		}
 		if (e.PropertyName == "DesiredWidgetWidth")
 		{
-			if (_taskbarHost != null && !_widgetVisibilityBusy && _playPlayClock == null && !_lyricsSequenceBusy && !LayoutMotionBusy && _lyricsSequenceClock == null)
+			if (_taskbarHost != null && !_widgetVisibilityBusy && _playPlayClock == null && !_lyricsSequenceBusy && !LayoutMotionBusy && !_transitionApplying && _lyricsSequenceClock == null)
 			{
 				_taskbarHost.DesiredWidgetWidthDip = _viewModel.DesiredWidgetWidth;
 			}
@@ -1086,7 +1086,9 @@ public partial class MainWindow : Window
 
 	private void OnParkedLayoutChanged(object? sender, EventArgs e)
 	{
-		if (!_viewModel.ShowParkedRail || !_layoutReady || _primarySwapAnimating || _lyricsSequenceBusy || LayoutMotionBusy)
+		// Structural chip geometry belongs to TransitionCoordinator only.
+		if (!_viewModel.ShowParkedRail || !_layoutReady || _primarySwapAnimating
+			|| _lyricsSequenceBusy || LayoutMotionBusy || _transitionApplying)
 		{
 			return;
 		}
@@ -1094,12 +1096,9 @@ public partial class MainWindow : Window
 		{
 			if (_playPlayOpen || _viewModel.IsPlayPlay)
 			{
-				ScheduleSideMorph();
+				return;
 			}
-			else
-			{
-				SoftResizeParkedChip();
-			}
+			SoftResizeParkedChip();
 		}
 		else
 		{
@@ -1109,56 +1108,18 @@ public partial class MainWindow : Window
 
 	private void ScheduleSideMorph()
 	{
-		if (_primarySwapAnimating)
-		{
-			return;
-		}
-		if (_revealAnimating || _lyricsSequenceBusy || LayoutMotionBusy)
-		{
-			return;
-		}
-		else if (_playPlayClock != null)
-		{
-			_morphAfterClock = true;
-		}
-		else
-		{
-			if (_morphScheduled)
-			{
-				return;
-			}
-			_morphScheduled = true;
-			((DispatcherObject)this).Dispatcher.BeginInvoke((Delegate)(Action)(() =>
-			{
-				_morphScheduled = false;
-				if (!_primarySwapAnimating)
-				{
-					if (_playPlayClock != null || _lyricsSequenceBusy || LayoutMotionBusy)
-					{
-						_morphAfterClock = true;
-					}
-					else if (_viewModel.ShowParkedRail && _parkedOpen && ParkedHost.ActualWidth > 1.0)
-					{
-						MorphSideChips(animate: true);
-					}
-				}
-			}), (DispatcherPriority)6, Array.Empty<object>());
-		}
+		// V5/V6 morphs run only through TransitionCoordinator → MorphLeftChip.
 	}
 
 	private void CompleteSideMorphClock()
 	{
 		_playPlayClock = null;
-		if (_morphAfterClock)
-		{
-			_morphAfterClock = false;
-			ScheduleSideMorph();
-		}
+		_morphAfterClock = false;
 	}
 
 	private void MorphSideChips(bool animate)
 	{
-		_ = RunPlayPlayMorphMotionAsync(animate);
+		// Legacy play+play morph removed; pair morph is MorphLeftChip via the matrix plan.
 	}
 
 
@@ -1236,7 +1197,8 @@ public partial class MainWindow : Window
 
 	private void SoftResizeParkedChip()
 	{
-		if (_playPlayOpen || !_parkedOpen || _viewModel.SideSessions.Any((SideSessionViewModel s) => s.IsVolumeEditorOpen && !s.ShowExpandedMeta))
+		if (_transitionApplying || LayoutMotionBusy || _playPlayOpen || !_parkedOpen
+			|| _viewModel.SideSessions.Any((SideSessionViewModel s) => s.IsVolumeEditorOpen && !s.ShowExpandedMeta))
 		{
 			return;
 		}
@@ -3121,7 +3083,7 @@ public partial class MainWindow : Window
 		_primarySwapAnimating = false;
 		if (primarySwapAnimating && _viewModel.ShowParkedRail && _parkedOpen)
 		{
-			MorphSideChips(animate: false);
+			SyncChipMetaWidths(animate: false);
 		}
 	}
 

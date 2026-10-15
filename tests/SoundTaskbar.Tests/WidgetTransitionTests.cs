@@ -126,6 +126,42 @@ public sealed class WidgetTransitionTests
 	}
 
 	[Fact]
+	public void V7ShrinksRightBaseBeforeLyricsChip()
+	{
+		WidgetState from = Single("music", ChipPlayback.Playing);
+		WidgetState to = Lyrics("music");
+
+		TransitionPlan plan = WidgetTransitionResolver.Resolve(from, new TransitionRequest(to));
+
+		Assert.Equal(
+			new[]
+			{
+				TransitionPrimitive.CommitState,
+				TransitionPrimitive.ChangeRightBase,
+				TransitionPrimitive.ShowLyricsChip,
+			},
+			plan.Steps);
+	}
+
+	[Fact]
+	public void V8HidesLyricsThenExpandsRightBase()
+	{
+		WidgetState from = Lyrics("music");
+		WidgetState to = Single("music", ChipPlayback.Playing);
+
+		TransitionPlan plan = WidgetTransitionResolver.Resolve(from, new TransitionRequest(to));
+
+		Assert.Equal(
+			new[]
+			{
+				TransitionPrimitive.HideLyricsChip,
+				TransitionPrimitive.CommitState,
+				TransitionPrimitive.ChangeRightBase,
+			},
+			plan.Steps);
+	}
+
+	[Fact]
 	public void V9KeepsDividerBetweenMediaAndLyricsChips()
 	{
 		WidgetState from = Pair("paused", ChipPlayback.Paused, "music", ChipPlayback.Playing);
@@ -157,7 +193,6 @@ public sealed class WidgetTransitionTests
 			{
 				TransitionPrimitive.HideWholeWidget,
 				TransitionPrimitive.CommitState,
-				TransitionPrimitive.ChangeRightBase,
 				TransitionPrimitive.PrepareLyricsChip,
 				TransitionPrimitive.ShowWholeWidget,
 			},

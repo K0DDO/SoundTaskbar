@@ -73,10 +73,6 @@ public partial class MainWindow : ILayoutSurface
 		if (playPlay)
 		{
 			_viewModel.ApplyPlayPlayCompositeWidth(chip);
-			if (!_transitionApplying)
-			{
-				ScheduleSideMorph();
-			}
 		}
 		else
 		{
@@ -357,41 +353,6 @@ public partial class MainWindow : ILayoutSurface
 		return phases.Count == 0 ? Task.CompletedTask : RunDirectorAsync(phases, lockShell: false);
 	}
 
-	private Task RunLyricsEnterInPlaceMotionAsync(bool videoNotice) =>
-		RunDirectorAsync(LayoutScenarios.LyricsEnterInPlace(
-			CaptureLayoutFrame(), this, BuildHooks(fromParked: _parkedOpen || ParkedReveal > 0.01), videoNotice));
-
-	private async Task RunPlayPlayMorphMotionAsync(bool animate)
-	{
-		if (!_viewModel.ShowParkedRail || ParkedList.Items.Count == 0)
-		{
-			return;
-		}
-
-		double parkedFrom = !double.IsNaN(ParkedHost.Width) && ParkedHost.Width > 1.0
-			? ParkedHost.Width
-			: (ParkedHost.ActualWidth > 1.0 ? ParkedHost.ActualWidth : _parkedChipTarget);
-		if (parkedFrom < 1.0)
-		{
-			await RunParkedMotionAsync(open: true, animate);
-			return;
-		}
-
-		SnapChipVolumeHosts();
-		SyncChipMetaWidths(animate: false);
-		ParkedList.UpdateLayout();
-		double chipTo = Math.Max(1.0, Math.Ceiling(MeasureParkedListWidth()));
-		bool expand = _viewModel.IsPlayPlay;
-		double shellFrom = WidgetRoot.Width > 1.0 ? WidgetRoot.Width : (_taskbarHost?.DesiredWidgetWidthDip ?? LayoutShellMath.SoloWidth);
-		double shellTo = expand
-			? LayoutShellMath.PlayPlayComposite(chipTo)
-			: LayoutShellMath.PausePlayComposite(1.0, chipTo);
-
-		await RunDirectorAsync(
-			LayoutScenarios.PlayPlayMorph(CaptureLayoutFrame(), this, expand, animate && _layoutReady, parkedFrom, chipTo, shellFrom, shellTo),
-			lockShell: false);
-	}
-
 	private Task RequestPresentationStateAsync(
 		TransitionIntent intent = TransitionIntent.StateChanged,
 		bool? animate = null)
@@ -423,12 +384,7 @@ public partial class MainWindow : ILayoutSurface
 					LayoutScenarios.LyricsTrackRefresh(CaptureLayoutFrame(), this, BuildHooks()));
 				return;
 			}
-			if (plan.Intent == TransitionIntent.LyricsSourceRestart)
-			{
-				await RunDirectorAsync(
-					LayoutScenarios.LyricsSourceRestart(CaptureLayoutFrame(), this, BuildHooks()));
-				return;
-			}
+
 			foreach (TransitionPrimitive step in plan.Steps)
 			{
 				switch (step)
@@ -440,6 +396,14 @@ public partial class MainWindow : ILayoutSurface
 						await RunWidgetWipeAsync(show: true);
 						break;
 					case TransitionPrimitive.ChangeRightBase:
+					{
+						// V7: shrink right base in parallel with lyrics prep; reveal waits on readiness.
+						Task? lyricsPrep = null;
+						if (plan.Steps.Contains(TransitionPrimitive.ShowLyricsChip)
+							&& BuildHooks() is { WaitForLyricsReadyAsync: { } wait })
+						{
+							lyricsPrep = wait();
+						}
 						await RunDirectorAsync(
 							LayoutScenarios.RightBase(
 								CaptureLayoutFrame(),
@@ -447,7 +411,12 @@ public partial class MainWindow : ILayoutSurface
 								plan.To.RightBase,
 								animate: true),
 							lockShell: false);
+						if (lyricsPrep != null)
+						{
+							await lyricsPrep;
+						}
 						break;
+					}
 					case TransitionPrimitive.ChangeRightBaseWithDivider:
 						await RunDirectorAsync(
 							LayoutScenarios.RightBaseWithDivider(
@@ -474,7 +443,8 @@ public partial class MainWindow : ILayoutSurface
 							animate: true,
 							completeDismiss: !plan.To.Left.HasValue,
 							keepDividerOnClose: plan.Steps.Contains(
-								TransitionPrimitive.ChangeRightBaseWithDivider),
+								TransitionPrimitive.ChangeRightBaseWithDivider)
+								|| plan.To.Mode == WidgetMode.LyricsPlay,
 							closedBase: plan.From.RightBase);
 						break;
 					case TransitionPrimitive.ShowChip:
@@ -483,7 +453,13 @@ public partial class MainWindow : ILayoutSurface
 						await RunParkedMotionAsync(open: true, animate: true);
 						break;
 					case TransitionPrimitive.ShowLyricsChip:
-						await RunLyricsEnterInPlaceMotionAsync(videoNotice: false);
+						await RunDirectorAsync(
+							LayoutScenarios.ShowLyricsChip(
+								CaptureLayoutFrame(),
+								this,
+								BuildHooks(),
+								videoNotice: false,
+								skipWait: plan.Steps.Contains(TransitionPrimitive.ChangeRightBase)));
 						break;
 					case TransitionPrimitive.PrepareLyricsChip:
 						await RunDirectorAsync(
@@ -497,14 +473,12 @@ public partial class MainWindow : ILayoutSurface
 							LayoutScenarios.VideoNotice(CaptureLayoutFrame(), this, BuildHooks()));
 						break;
 					case TransitionPrimitive.HideLyricsChip:
-						if (_lyricsRailReveal > 0.01)
-						{
-							await RunDirectorAsync(
-								LayoutScenarios.HideLyricsChip(
-									CaptureLayoutFrame(),
-									this,
-									plan.To.RightBase));
-						}
+						await RunDirectorAsync(
+							LayoutScenarios.HideLyricsChip(
+								CaptureLayoutFrame(),
+								this,
+								plan.From.RightBase,
+								keepDivider: plan.To.Left.HasValue));
 						break;
 					case TransitionPrimitive.Hold:
 					case TransitionPrimitive.HideVideoNotice:

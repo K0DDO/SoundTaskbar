@@ -57,7 +57,6 @@ public static class WidgetTransitionResolver
 			if (to.Mode == WidgetMode.LyricsPlay
 				&& to.Left?.ContentKind == ChipContentKind.Lyrics)
 			{
-				steps.Add(TransitionPrimitive.ChangeRightBase);
 				steps.Add(TransitionPrimitive.PrepareLyricsChip);
 			}
 			else
@@ -168,7 +167,6 @@ public static class WidgetTransitionResolver
 		{
 			TransitionPrimitive.HideWholeWidget,
 			TransitionPrimitive.CommitState,
-			TransitionPrimitive.ChangeRightBase,
 		};
 		if (to.Mode == WidgetMode.LyricsPlay
 			&& to.Left?.ContentKind == ChipContentKind.Lyrics)
@@ -178,6 +176,7 @@ public static class WidgetTransitionResolver
 		}
 		else
 		{
+			steps.Add(TransitionPrimitive.ChangeRightBase);
 			steps.Add(TransitionPrimitive.ShowWholeWidget);
 			AddLeftShow(steps, to);
 		}

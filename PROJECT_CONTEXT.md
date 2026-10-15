@@ -95,20 +95,16 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 - Геометрия правого chip имеет только `Single`, `PausedPlay`, `PlayPlay` (`RightChipBase`); других базовых состояний нет.
 - Левый chip — отдельное дополнение: сначала transition приходит в нужный right base, затем показывает дополнение.
 - Две paused-сессии не создают отдельный layout: остаётся `Single`.
-- Матрица V1–V14 реализована: divider имеет отдельный motion-channel; show = divider→chip, hide = chip→divider.
-- V5: сначала сужается right base, затем left paused→play без скрытия. V6: left play→paused, затем right base расширяется.
-- Lyrics reveal ждёт terminal lyrics state. V9/V10 сохраняют divider между заменой media/lyrics chip.
-- V11: music справа — in-place; music слева при video справа — full wipe/rebuild; два video — atomic notice cycle.
-- V13/V14 выполняются одной sequence: notice reveal→hold→hide, затем возврат pause+play через coordinator.
-- Видимы максимум два chip; дополнительные SMTC-сессии остаются только кандидатами planner.
-- `TransitionCoordinator` — единственный запускатель структурных анимаций: текущая sequence доигрывается, затем берётся последний desired target.
-- Same-state swap использует общий cube; different-state relocation использует hide → commit → show.
-- Primary volume в pause+play = как solo (без steal art/play/next). Compact chip volume: mute + slider + steal.
-- Track-skip на primary и side (expanded/compact art).
-- Empty SMTC grace 900ms + tick refresh. Только `IsParkable` + running app.
-- Title edge-scrim из tray sample; resource brushes не мутировать.
-- UI exceptions → `%LOCALAPPDATA%\SoundTaskbar\errors.log`.
-- **Lyrics / layout motion**: универсальный `Motion/` — сценарии в `LayoutScenarios`, хост только `ILayoutSurface`. chip→divider → shell → rail; play+play = wipe; video notice sequential; yield + wipe restore. Content cubes/volume вне engine. (Decompile cleanup перед коммитом.)
+- Матрица V1–V14 / A/B/O строго через `WidgetTransitionResolver` → примитивы; legacy mega-сценарии (`LyricsEnter*`, `LyricsExit`, `PlayPlayMorph`, `DemoteWipe`) удалены.
+- Divider channel: show = divider→chip, hide = chip→divider; V9/V10 держат divider между заменой chip.
+- V5/V6: только `ChangeRightBaseWithChip` + `MorphLeftChip` (без hide). Побочные `ScheduleSideMorph` / SoftResize во время transition отключены.
+- V7: `ChangeRightBase` параллельно ждёт lyrics; `ShowLyricsChip` = divider→rail. V8: `HideLyricsChip` → `ChangeRightBase`.
+- V11: music справа — in-place; music слева при video справа — wipe/rebuild; оба video — `ShowVideoNotice`.
+- V13/V14: один `ShowVideoNotice` (reveal→hold→hide + `SetLyricsMode(false)`), restore pause+play через coordinator.
+- Видимы максимум два chip; `TransitionCoordinator` — единственный запускатель структурных анимаций.
+- Same-playback swap = cube; different-playback relocation = hide → commit → show.
+- Primary volume в pause+play = как solo. Track-skip primary/side. Empty SMTC grace 900ms.
+- Content cubes/volume вне engine; lyrics track-refresh — мягкий rail collapse/reopen.
 
 ### Perf (сделано в аудите)
 
@@ -144,6 +140,6 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 
 ## Следующие шаги
 
-1. Прогнать вручную V1–V14, особенно V5/V6, три ветки V11 и неразрывный V13→V14.
-2. Перевести оставшиеся content-clocks swap/track-skip на общий `MotionClock`.
+1. Ручной прогон матрицы после strict cleanup (V5/V6, V7 wait∥shrink, V11×3, V13→V14).
+2. Перевести content-clocks swap/track-skip на общий `MotionClock`.
 3. Diff-based SMTC `RebuildSessions`; artwork content-hash; seek по клику.

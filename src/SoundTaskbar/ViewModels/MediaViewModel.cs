@@ -990,7 +990,8 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			return;
 		}
 		IsLyricsMode = enabled;
-		ResetLyricsSessionState(clearDisplay: true);
+		// Disabling keeps the last line on screen so it can slide into the divider frozen.
+		ResetLyricsSessionState(clearDisplay: enabled);
 		if (enabled)
 		{
 			CancelDemoteDelay();
