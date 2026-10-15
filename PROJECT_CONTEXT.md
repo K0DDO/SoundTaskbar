@@ -72,7 +72,7 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 | Нет сессии | pill-иконка + wipe к трею (`RevealFraction`); grace пустых 900ms |
 | Divider swap | vertical cube art/title/artist/icon; seek glyphs; slash-morph time; orange lerp |
 | Audio next/prev | art cube-roll; title/artist slide; timeline slash-morph (как swap); video = seek-only |
-| Lyrics mode | меню «Показать текст»; чипы скрыты; solo + панель 3 строк (prev dim / current / next dim); LRCLIB sync по Position |
+| Lyrics mode | меню «Показать текст»; side-чипы скрыты; текст слева как чип + divider, справа solo; 3 строки (prev/current/next); LRCLIB |
 
 ## Важные ограничения Win11
 

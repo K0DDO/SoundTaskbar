@@ -113,8 +113,8 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
     /// <summary>ParkedDivider width 2.5 + margins 8+6.</summary>
     public const double PausePlayDividerChrome = 16.5;
 
-    /// <summary>Extra shell width for the 3-line lyrics panel (gap included).</summary>
-    public const double LyricsPanelWidth = 248;
+    /// <summary>Extra shell width for left lyrics chip + divider chrome.</summary>
+    public const double LyricsPanelWidth = 240 + PausePlayDividerChrome;
 
     private double _desiredWidgetWidth = SoloWidgetWidth;
     /// <summary>Next plan should keep this key on the side (divider swap).</summary>
