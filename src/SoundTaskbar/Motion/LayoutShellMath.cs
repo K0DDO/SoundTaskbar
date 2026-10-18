@@ -17,8 +17,9 @@ public static class LayoutShellMath
 
 	public static double RightBaseWidth(RightChipBase state) => state switch
 	{
+		// v0.2.0 sizes: single=310, pause+play primary=282, play+play primary=250
 		RightChipBase.PausedPlay => SoloWidth - PausePlayTrim,
-		RightChipBase.PlayPlay => SoloWidth - PlayPlayExtraTrim,
+		RightChipBase.PlayPlay => SoloWidth - PausePlayTrim - PlayPlayExtraTrim,
 		_ => SoloWidth,
 	};
 
@@ -32,7 +33,7 @@ public static class LayoutShellMath
 	}
 
 	public static double PlayPlayComposite(double chipWidth) =>
-		SoloWidth + Math.Max(0.0, chipWidth) + DividerWidth - PlayPlayExtraTrim;
+		SoloWidth + Math.Max(0.0, chipWidth) + DividerWidth - PausePlayTrim - PlayPlayExtraTrim;
 
 	public static double LyricsComposite(double primaryShell, double railReveal) =>
 		primaryShell + LyricsRailWidth * Math.Clamp(railReveal, 0.0, 1.0);

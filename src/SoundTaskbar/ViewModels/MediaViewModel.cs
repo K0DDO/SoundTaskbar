@@ -245,6 +245,38 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 
 	private bool _lyricsSourceRestartPending;
 
+	private const int LyricsCacheMax = 16;
+
+	private readonly Dictionary<string, LyricsCacheEntry> _lyricsCache = new(StringComparer.OrdinalIgnoreCase);
+
+	private readonly LinkedList<string> _lyricsCacheLru = new();
+
+	private readonly Dictionary<string, (string Title, string Artist, TimeSpan Duration)> _lyricsTrackMeta =
+		new(StringComparer.OrdinalIgnoreCase);
+
+	private readonly Dictionary<string, string> _lyricsLinkNext = new(StringComparer.OrdinalIgnoreCase);
+
+	private readonly Dictionary<string, string> _lyricsLinkPrev = new(StringComparer.OrdinalIgnoreCase);
+
+	private string? _lyricsSkipFromKey;
+
+	private int? _lyricsSkipDir;
+
+	private CancellationTokenSource? _lyricsPrefetchCts;
+
+	private string? _lyricsPrefetchKey;
+
+	private sealed class LyricsCacheEntry
+	{
+		public required string Title { get; init; }
+
+		public required string Artist { get; init; }
+
+		public required TimeSpan Duration { get; init; }
+
+		public required LyricsResult Result { get; init; }
+	}
+
 	private MediaSessionSnapshot? _pendingLyricsRestartPrimary;
 
 	private bool _pendingLyricsRestartKeepArtwork;
@@ -460,6 +492,10 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		OnPropertyChanged(nameof(IsLyricsMode));
 		OnPropertyChanged(nameof(ShowPairAppIcon));
 		OnPropertyChanged(nameof(PresentationState));
+		if (!_lyricsShellLocked)
+		{
+			DesiredWidgetWidth = enabled ? LyricsFullShellWidth : SoloWidgetWidth;
+		}
 	}
 
 	public void CancelLyricsRestorePending() => _lyricsRestorePending = false;
@@ -486,9 +522,11 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		}
 	}
 
-	public double LyricsPrimaryShellWidth => SoloWidgetWidth - PlayPlayExtraTrim;
+	/// <summary>Same primary width as play+play (v0.2.0): solo − pause trim − play/play trim.</summary>
+	public double LyricsPrimaryShellWidth => SoloWidgetWidth - PausePlayTrim - PlayPlayExtraTrim;
 
-	public double LyricsFullShellWidth => ComputePlayPlayCompositeWidth(200.0);
+	/// <summary>lyrics+play shell matches play+play with a 200px text chip.</summary>
+	public double LyricsFullShellWidth => ComputePlayPlayCompositeWidth(LyricsHostFixedWidth);
 
 	public string LyricsCurrentLine
 	{
@@ -823,6 +861,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		//IL_032b: Expected Obj, but got Unknown
 		_media = new MediaSessionService();
 		_volume = new AppVolumeService();
+		Discord = new DiscordViewModel(_volume);
 		_lyricsModePreferred = LoadLyricsModePreference();
 		_lyricsMode = _lyricsModePreferred;
 		_media.Changed += OnMediaChanged;
@@ -904,14 +943,17 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 	{
 		if (!parkedMeasuredWidth.HasValue || parkedMeasuredWidth < 1.0)
 		{
-			return 310.0;
+			return SoloWidgetWidth;
 		}
-		return 282.0 + parkedMeasuredWidth.Value + 16.5;
+		// v0.2.0: solo − pause trim + chip + divider
+		return SoloWidgetWidth - PausePlayTrim + parkedMeasuredWidth.Value + PausePlayDividerChrome;
 	}
 
 	public double ComputePlayPlayCompositeWidth(double parkedMeasuredWidth)
 	{
-		return 250.0 + parkedMeasuredWidth + 16.5;
+		// v0.2.0: solo − pause trim − play/play trim + chip + divider
+		return SoloWidgetWidth - PausePlayTrim - PlayPlayExtraTrim
+			+ Math.Max(0.0, parkedMeasuredWidth) + PausePlayDividerChrome;
 	}
 
 	public void ApplyParkedCompositeWidth(double? parkedMeasuredWidth)
@@ -1056,6 +1098,20 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		}
 	}
 
+	private async Task CommitDeferredLyricsSoonAsync(string trackKey)
+	{
+		await Task.Delay(600).ConfigureAwait(true);
+		if (_disposed || !_lyricsDeferDisplay || _pendingLyricsApply == null)
+		{
+			return;
+		}
+		if (!string.Equals(trackKey, _lyricsTrackKey, StringComparison.OrdinalIgnoreCase))
+		{
+			return;
+		}
+		CommitDeferredLyricsDisplay();
+	}
+
 	public async Task WaitForLyricsReadyAsync()
 	{
 		if (!_lyricsMode || _disposed || IsVideo
@@ -1149,15 +1205,8 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 
 	private double LyricsShellWidth()
 	{
-		double result;
-		if (_lyricsMode)
-		{
-			result = (IsVideo ? LyricsPrimaryShellWidth : LyricsFullShellWidth);
-		}
-		else
-		{
-			result = 310.0;
-		}
+		// Lyrics / video-notice rail always needs the full play+play composite (text chip + divider).
+		double result = _lyricsMode ? LyricsFullShellWidth : 310.0;
 		return result;
 	}
 
@@ -1174,12 +1223,39 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		}
 	}
 
+	public DiscordViewModel Discord { get; }
+
 	public async Task InitializeAsync()
 	{
 		await _media.StartAsync();
 		await RefreshAsync(full: true);
 		_uiTicker.Start();
 		_volumeTicker.Start();
+		// Peak meters / SMTC status can lag just after attach — re-sample a few times
+		// so already-playing apps appear without requiring a pause/play toggle.
+		_ = WarmStartSessionDiscoveryAsync();
+		await Discord.InitializeAsync();
+	}
+
+	private async Task WarmStartSessionDiscoveryAsync()
+	{
+		for (int i = 0; i < 5 && !_disposed; i++)
+		{
+			await Task.Delay(250).ConfigureAwait(true);
+			if (_disposed)
+			{
+				return;
+			}
+			await RefreshAsync(full: true);
+			if (HasSession)
+			{
+				// Keep sampling briefly so a second audible app can join as pause/play.
+				if (i >= 2)
+				{
+					return;
+				}
+			}
+		}
 	}
 
 	public void RefreshVolume()
@@ -1240,8 +1316,18 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			_parkedWatchdog.Stop();
 			CancelDemoteDelay();
 			CancelLyricsFetch();
+			try
+			{
+				_lyricsPrefetchCts?.Cancel();
+			}
+			catch
+			{
+			}
+			_lyricsPrefetchCts?.Dispose();
+			_lyricsPrefetchCts = null;
 			_media.Changed -= OnMediaChanged;
 			_media.TimelineChanged -= OnTimelineChanged;
+			Discord.Dispose();
 			_media.Dispose();
 			_volume.Dispose();
 			_lyrics.Dispose();
@@ -1650,7 +1736,17 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 				if (snapshot.IsParkable)
 				{
 					TouchStickyMedia(snapshot);
-					list.Add(snapshot);
+					// SMTC may still say Paused right after our restart while WASAPI is Active.
+					list.Add(snapshot.IsPlaying || !IsAudibleApp(snapshot.AppId)
+						? snapshot
+						: CloneAsAudiblePlaying(snapshot));
+				}
+				else if (IsAudibleApp(snapshot.AppId))
+				{
+					// Opened/Stopped/Changing but currently rendering audio → treat as playing.
+					MediaSessionSnapshot audible = CloneAsAudiblePlaying(snapshot);
+					TouchStickyMedia(audible);
+					list.Add(audible);
 				}
 				else if (MediaKindHelper.IsTransientMediaAppId(snapshot.AppId) && _volume.IsAppRunning(snapshot.AppId) && IsStickyMediaActive(snapshot.AppId, utcNow))
 				{
@@ -1737,6 +1833,38 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			Duration = snap.Duration,
 			Artwork = snap.Artwork
 		};
+	}
+
+	private MediaSessionSnapshot CloneAsAudiblePlaying(MediaSessionSnapshot snap)
+	{
+		return new MediaSessionSnapshot
+		{
+			HasSession = true,
+			SessionKey = snap.SessionKey,
+			AppId = snap.AppId,
+			Title = snap.Title,
+			Artist = snap.Artist,
+			IsPlaying = true,
+			IsParkable = true,
+			CanPlay = snap.CanPlay,
+			CanPause = true,
+			CanSkipNext = snap.CanSkipNext,
+			CanSkipPrevious = snap.CanSkipPrevious,
+			CanSeek = snap.CanSeek,
+			IsVideo = snap.IsVideo,
+			Position = snap.Position,
+			Duration = snap.Duration,
+			Artwork = snap.Artwork
+		};
+	}
+
+	private bool IsAudibleApp(string? appId)
+	{
+		if (string.IsNullOrWhiteSpace(appId))
+		{
+			return false;
+		}
+		return _volume.GetState(appId).IsAudible;
 	}
 
 	public void CommitLyricsSourceRestart()
@@ -1918,16 +2046,25 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		{
 			return false;
 		}
-		AppVolumeState state = _volume.GetState(snap.AppId);
-		return state.Found && !state.IsMuted && state.Volume > 0.001f && state.Peak > 0.02f;
+		return IsAudibleApp(snap.AppId);
 	}
 
 	private MediaSessionSnapshot Enrich(MediaSessionSnapshot snap)
 	{
 		_artworkCache.TryGetValue(snap.SessionKey, out BitmapImage value);
 		_metaCache.TryGetValue(snap.SessionKey, out (string, string) value2);
-		string text = ((!string.IsNullOrWhiteSpace(snap.Title)) ? snap.Title : (value2.Item1 ?? string.Empty));
-		string text2 = ((!string.IsNullOrWhiteSpace(snap.Artist)) ? snap.Artist : (value2.Item2 ?? string.Empty));
+		// During a primary track-skip, never resurrect the previous title from meta cache —
+		// that made us re-fetch the old song instead of searching for the new one.
+		bool pendingPrimarySkip = _pendingTrackSkipDir.HasValue
+			&& string.IsNullOrEmpty(_pendingTrackSkipSessionKey)
+			&& (string.IsNullOrEmpty(_primarySessionKey)
+			    || string.Equals(snap.SessionKey, _primarySessionKey, StringComparison.OrdinalIgnoreCase));
+		string text = !string.IsNullOrWhiteSpace(snap.Title)
+			? snap.Title
+			: (pendingPrimarySkip ? string.Empty : (value2.Item1 ?? string.Empty));
+		string text2 = !string.IsNullOrWhiteSpace(snap.Artist)
+			? snap.Artist
+			: (pendingPrimarySkip ? string.Empty : (value2.Item2 ?? string.Empty));
 		bool flag = MediaKindHelper.IsKnownMusicAppId(snap.AppId)
 			? false
 			: MediaKindHelper.IsBrowserAppId(snap.AppId)
@@ -2069,9 +2206,9 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		if (snap.CanSkipPrevious)
 		{
 			ArmTrackSkip(-1, sessionKey);
+			_ = PollTrackSkipAsync();
 		}
 		await _media.PreviousOrSeekBackAsync(sessionKey);
-		await PollTrackSkipAsync();
 	}
 
 	private async Task NextSideSessionAsync(string sessionKey)
@@ -2087,9 +2224,9 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		if (snap.CanSkipNext)
 		{
 			ArmTrackSkip(1, sessionKey);
+			_ = PollTrackSkipAsync();
 		}
 		await _media.NextOrSeekForwardAsync(sessionKey);
-		await PollTrackSkipAsync();
 	}
 
 	private void RequestParkedDismiss()
@@ -2376,16 +2513,23 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		}
 		if (CanSkipPrevious)
 		{
-			ArmTrackSkip(-1, null);
-			if (_lyricsMode && _lyricsLines.Count > 0 && !_lyricsDeferDisplay && EstimatePosition() > TimeSpan.FromSeconds(3.0))
+			// Position > 3s → player restarts the same song; keep lyrics and jump to the start.
+			if (EstimatePosition() > TimeSpan.FromSeconds(3.0))
 			{
-				SetTimelineAnchor(TimeSpan.Zero, IsPlaying);
-				_seekGuardUntil = _clock.Elapsed.TotalSeconds + 1.25;
-				PublishTimeline(TimeSpan.Zero);
-				SnapLyricsToPosition(TimeSpan.Zero);
+				if (_lyricsMode && _lyricsLines.Count > 0 && !_lyricsDeferDisplay)
+				{
+					SetTimelineAnchor(TimeSpan.Zero, IsPlaying);
+					_seekGuardUntil = _clock.Elapsed.TotalSeconds + 1.25;
+					PublishTimeline(TimeSpan.Zero);
+					SnapLyricsToPosition(TimeSpan.Zero);
+				}
+				await _media.PreviousOrSeekBackAsync(_primarySessionKey);
+				return;
 			}
+			ArmTrackSkip(-1, null);
+			// Don't await poll — RelayCommand stays disabled while _isRunning, which felt like a cooldown.
+			_ = PollTrackSkipAsync();
 			await _media.PreviousOrSeekBackAsync(_primarySessionKey);
-			await PollTrackSkipAsync();
 			return;
 		}
 		await _media.PreviousOrSeekBackAsync(_primarySessionKey);
@@ -2402,8 +2546,8 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		if (CanSkipNext)
 		{
 			ArmTrackSkip(1, null);
+			_ = PollTrackSkipAsync();
 			await _media.NextOrSeekForwardAsync(_primarySessionKey);
-			await PollTrackSkipAsync();
 			return;
 		}
 		await _media.NextOrSeekForwardAsync(_primarySessionKey);
@@ -2458,7 +2602,65 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		_pendingTrackSkipDir = direction;
 		_pendingTrackSkipSessionKey = sessionKey;
 		_pendingTrackSkipUntil = DateTimeOffset.UtcNow.AddMilliseconds(3500.0);
+		if (_lyricsMode && string.IsNullOrEmpty(sessionKey))
+		{
+			PrepareLyricsForPrimarySkip(direction);
+		}
 		TrackSkipPreparing?.Invoke(this, new TrackSkipEventArgs(direction, sessionKey));
+	}
+
+	/// <summary>
+	/// Stash current lyrics for cache/prefetch, then blank until the new track title is confirmed.
+	/// Kick a full SMTC refresh so the next title arrives quickly and prefetch can start.
+	/// </summary>
+	private void PrepareLyricsForPrimarySkip(int direction)
+	{
+		string fromKey = _lyricsTrackKey ?? BuildTrackKey(Title, Artist);
+		if (!string.IsNullOrWhiteSpace(fromKey) && !IsPlaceholderTitle(Title))
+		{
+			_lyricsSkipFromKey = fromKey;
+			_lyricsSkipDir = direction;
+			StashCurrentLyricsToCache();
+			RememberTrackMeta(fromKey, Title, Artist, _duration);
+			// If we already know the neighbour from a previous visit, start fetching it now.
+			string? neighborKey = null;
+			if (direction >= 0)
+			{
+				_lyricsLinkNext.TryGetValue(fromKey, out neighborKey);
+			}
+			else
+			{
+				_lyricsLinkPrev.TryGetValue(fromKey, out neighborKey);
+			}
+			if (!string.IsNullOrWhiteSpace(neighborKey))
+			{
+				EnsurePrefetch(neighborKey);
+			}
+		}
+		if (!string.IsNullOrEmpty(_primarySessionKey))
+		{
+			_metaCache.Remove(_primarySessionKey);
+		}
+		BlankLyricsForTrackChange();
+		_ = RefreshAsync(full: true);
+	}
+
+	private void BlankLyricsForTrackChange()
+	{
+		CancelLyricsFetch();
+		_lyricsDeferDisplay = false;
+		_pendingLyricsApply = null;
+		_lyricsLines = Array.Empty<LyricLine>();
+		_lyricsIndex = -1;
+		_lyricsInGap = false;
+		_lyricsLastPosition = TimeSpan.Zero;
+		_lyricsFreezeScrub = false;
+		_lyricsTrackKey = null;
+		_lyricsFetchedWithDuration = TimeSpan.Zero;
+		_lyricsLoading = false;
+		LyricsCurrentLine = string.Empty;
+		LyricsNextLine = string.Empty;
+		LyricsStatus = string.Empty;
 	}
 
 	private void CancelTrackSkipArm()
@@ -2524,9 +2726,35 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 				_pendingTrackSkipDir = null;
 				_pendingTrackSkipSessionKey = null;
 				_pendingTrackSkipUntil = null;
+				// Start searching lyrics for the new track immediately (before ApplyPrimary finishes).
+				BeginEarlyLyricsFetchForSnapshot(snapshot, value);
 				TrackSkipping?.Invoke(this, new TrackSkipEventArgs(value, pendingTrackSkipSessionKey));
 			}
 		}
+	}
+
+	/// <summary>As soon as SMTC reports a new title after skip, warm lyrics cache / start fetch.</summary>
+	private void BeginEarlyLyricsFetchForSnapshot(MediaSessionSnapshot snapshot, int direction)
+	{
+		if (!_lyricsMode || snapshot.IsVideo
+		    || MediaKindHelper.IsBrowserAppId(snapshot.AppId)
+		    || MediaKindHelper.IsKnownVideoAppId(snapshot.AppId))
+		{
+			return;
+		}
+		string title = snapshot.Title?.Trim() ?? string.Empty;
+		string artist = snapshot.Artist?.Trim() ?? string.Empty;
+		if (IsPlaceholderTitle(title) || string.IsNullOrWhiteSpace(artist))
+		{
+			return;
+		}
+		string key = BuildTrackKey(title, artist);
+		RememberTrackMeta(key, title, artist, snapshot.Duration);
+		if (!string.IsNullOrWhiteSpace(_lyricsSkipFromKey))
+		{
+			RememberNavLink(_lyricsSkipFromKey, key, _lyricsSkipDir ?? direction);
+		}
+		EnsurePrefetch(key);
 	}
 
 	private static string BuildTrackKey(string title, string artist)
@@ -2661,12 +2889,54 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			return;
 		}
 		string text = BuildTrackKey(Title, Artist);
+		// Still armed on the previous title after skip — wait for fresh SMTC meta.
+		if (_pendingTrackSkipDir.HasValue
+		    && string.IsNullOrEmpty(_pendingTrackSkipSessionKey)
+		    && !string.IsNullOrWhiteSpace(_lyricsSkipFromKey)
+		    && string.Equals(text, _lyricsSkipFromKey, StringComparison.OrdinalIgnoreCase))
+		{
+			return;
+		}
+		RememberTrackMeta(text, Title, Artist, _duration);
+		if (_lyricsSkipDir.HasValue
+		    && !string.IsNullOrWhiteSpace(_lyricsSkipFromKey)
+		    && !string.Equals(text, _lyricsSkipFromKey, StringComparison.OrdinalIgnoreCase))
+		{
+			RememberNavLink(_lyricsSkipFromKey, text, _lyricsSkipDir.Value);
+			_lyricsSkipFromKey = null;
+			_lyricsSkipDir = null;
+		}
+
 		bool flag = string.Equals(text, _lyricsTrackKey, StringComparison.OrdinalIgnoreCase);
 		bool flag2 = NeedsLyricsDurationRefetch();
 		bool flag3 = flag && _lyricsFetchedWithDuration > TimeSpan.FromSeconds(5.0) && _duration > TimeSpan.FromSeconds(5.0) && Math.Abs((_duration - _lyricsFetchedWithDuration).TotalSeconds) >= 2.5;
 		if (!flag || flag2 || flag3)
 		{
 			bool flag4 = _lyricsTrackKey != null && !flag;
+
+			// Instant path only when cache entry is for this exact title/artist and duration still fits.
+			if (!flag2 && !flag3
+			    && _lyricsCache.TryGetValue(text, out LyricsCacheEntry? cached)
+			    && CacheMatchesCurrentTrack(cached)
+			    && !CachedLyricsNeedsDurationRefetch(cached))
+			{
+				CancelLyricsFetch();
+				_lyricsTrackKey = text;
+				_lyricsFetchedWithDuration = _duration > TimeSpan.FromSeconds(5.0) ? _duration : cached.Duration;
+				_lyricsLoading = false;
+				_lyricsDeferDisplay = false;
+				_pendingLyricsApply = null;
+				_lyricsFreezeScrub = false;
+				ApplyLyricsResult(cached.Result, position: EstimatePosition());
+				TouchLyricsCache(text);
+				PrefetchNextAfter(text);
+				if (flag4)
+				{
+					LyricsTrackRefreshing?.Invoke(this, EventArgs.Empty);
+				}
+				return;
+			}
+
 			_lyricsTrackKey = text;
 			_lyricsFetchedWithDuration = _duration;
 			CancelLyricsFetch();
@@ -2679,26 +2949,36 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			_lyricsLastPosition = TimeSpan.Zero;
 			_pendingLyricsApply = null;
 			_lyricsFreezeScrub = false;
+			// Track change / fresh fetch: hide text until Apply() has the new lyrics ready.
+			_lyricsDeferDisplay = false;
+			LyricsCurrentLine = string.Empty;
+			LyricsNextLine = string.Empty;
+			LyricsStatus = string.Empty;
 			if (flag4)
 			{
-				_lyricsDeferDisplay = true;
 				LyricsTrackRefreshing?.Invoke(this, EventArgs.Empty);
-			}
-			else if (!flag2 && !flag3)
-			{
-				_lyricsDeferDisplay = false;
-				LyricsCurrentLine = string.Empty;
-				LyricsNextLine = string.Empty;
-				LyricsStatus = string.Empty;
-			}
-			else
-			{
-				_lyricsDeferDisplay = false;
 			}
 			string title = Title;
 			string artist = Artist;
 			TimeSpan duration = _duration;
 			FetchLyricsAsync(title, artist, duration, text, cancellationTokenSource.Token, ready);
+		}
+		else
+		{
+			// Same track key but empty/♪ after rapid skips — recover from a good cache entry.
+			if (_lyricsLines.Count == 0
+			    && _lyricsCache.TryGetValue(text, out LyricsCacheEntry? recover)
+			    && CacheMatchesCurrentTrack(recover)
+			    && recover.Result.Found
+			    && !recover.Result.Instrumental
+			    && recover.Result.Lines.Count > 0)
+			{
+				_lyricsFreezeScrub = false;
+				_lyricsDeferDisplay = false;
+				_lyricsLoading = false;
+				ApplyLyricsResult(recover.Result, position: EstimatePosition());
+			}
+			PrefetchNextAfter(text);
 		}
 	}
 
@@ -2742,14 +3022,28 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 				if (!_disposed && !cancellationToken.IsCancellationRequested && string.Equals(trackKey, _lyricsTrackKey, StringComparison.OrdinalIgnoreCase))
 				{
 					_lyricsLoading = false;
+					StoreLyricsCache(trackKey, title, artist, duration, result);
+					RememberTrackMeta(trackKey, title, artist, duration);
 					if (_lyricsDeferDisplay)
 					{
-						_pendingLyricsApply = Apply;
+						_pendingLyricsApply = () =>
+						{
+							ApplyLyricsResult(result, position: EstimatePosition());
+							PrefetchNextAfter(trackKey);
+						};
+						_ = CommitDeferredLyricsSoonAsync(trackKey);
 					}
 					else
 					{
-						Apply();
+						ApplyLyricsResult(result, position: EstimatePosition());
+						PrefetchNextAfter(trackKey);
 					}
+				}
+				else if (!_disposed && !cancellationToken.IsCancellationRequested)
+				{
+					// Fetch finished after we moved on — still keep for prev/next cache.
+					StoreLyricsCache(trackKey, title, artist, duration, result);
+					RememberTrackMeta(trackKey, title, artist, duration);
 				}
 			}
 			finally
@@ -2761,50 +3055,300 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 				ready.TrySetResult();
 			}
 		}));
-		void Apply()
+	}
+
+	private void ApplyLyricsResult(LyricsResult result, TimeSpan position)
+	{
+		if (!result.Found)
 		{
-			if (!result.Found)
-			{
-				_lyricsLines = Array.Empty<LyricLine>();
-				LyricsStatus = "Текст не найден";
-				LyricsCurrentLine = string.Empty;
-				LyricsNextLine = string.Empty;
-			}
-			else if (result.Instrumental)
-			{
-				_lyricsLines = Array.Empty<LyricLine>();
-				_lyricsIndex = -1;
-				_lyricsInGap = true;
-				LyricsStatus = string.Empty;
-				LyricsCurrentLine = "♪";
-				LyricsNextLine = string.Empty;
-			}
-			else
-			{
-				_lyricsLines = result.Lines;
-				_lyricsIndex = -1;
-				_lyricsInGap = false;
-				LyricsStatus = string.Empty;
-				SnapLyricsToPosition(EstimatePosition());
-			}
+			_lyricsLines = Array.Empty<LyricLine>();
+			_lyricsIndex = -1;
+			_lyricsInGap = false;
+			LyricsStatus = "Текст не найден";
+			LyricsCurrentLine = string.Empty;
+			LyricsNextLine = string.Empty;
+			return;
 		}
+		if (result.Instrumental)
+		{
+			_lyricsLines = Array.Empty<LyricLine>();
+			_lyricsIndex = -1;
+			_lyricsInGap = true;
+			LyricsStatus = string.Empty;
+			LyricsCurrentLine = "♪";
+			LyricsNextLine = string.Empty;
+			return;
+		}
+		_lyricsLines = result.Lines;
+		_lyricsIndex = -1;
+		_lyricsInGap = false;
+		LyricsStatus = string.Empty;
+		SnapLyricsToPosition(position);
+	}
+
+	private void StashCurrentLyricsToCache()
+	{
+		if (string.IsNullOrWhiteSpace(_lyricsTrackKey) || _lyricsLoading)
+		{
+			return;
+		}
+		TimeSpan duration = _lyricsFetchedWithDuration > TimeSpan.Zero ? _lyricsFetchedWithDuration : _duration;
+
+		// Intro/gap also shows ♪ — that is NOT instrumental. Always prefer real timed lines.
+		if (_lyricsLines.Count > 0)
+		{
+			StoreLyricsCache(
+				_lyricsTrackKey,
+				Title,
+				Artist,
+				duration,
+				new LyricsResult
+				{
+					Lines = _lyricsLines,
+					Instrumental = false,
+					Found = true
+				});
+			return;
+		}
+
+		bool notFound = string.Equals(LyricsStatus, "Текст не найден", StringComparison.Ordinal);
+		if (notFound)
+		{
+			StoreLyricsCache(
+				_lyricsTrackKey,
+				Title,
+				Artist,
+				duration,
+				new LyricsResult
+				{
+					Lines = Array.Empty<LyricLine>(),
+					Instrumental = false,
+					Found = false
+				});
+			return;
+		}
+
+		// True instrumental: ♪ with no lines (ApplyLyricsResult Instrumental path).
+		if (IsLyricsInstrumentalBlock)
+		{
+			StoreLyricsCache(
+				_lyricsTrackKey,
+				Title,
+				Artist,
+				duration,
+				new LyricsResult
+				{
+					Lines = Array.Empty<LyricLine>(),
+					Instrumental = true,
+					Found = true
+				});
+		}
+		// else: blank mid-skip — do not overwrite a good cache entry
+	}
+
+	private void StoreLyricsCache(string trackKey, string title, string artist, TimeSpan duration, LyricsResult result)
+	{
+		if (string.IsNullOrWhiteSpace(trackKey))
+		{
+			return;
+		}
+		// Never replace a good synced entry with instrumental/not-found/empty (rapid-skip races).
+		if (_lyricsCache.TryGetValue(trackKey, out LyricsCacheEntry? existing)
+		    && IsGoodSyncedLyrics(existing.Result)
+		    && !IsGoodSyncedLyrics(result))
+		{
+			TouchLyricsCache(trackKey);
+			return;
+		}
+		_lyricsCache[trackKey] = new LyricsCacheEntry
+		{
+			Title = title,
+			Artist = artist,
+			Duration = duration,
+			Result = result
+		};
+		TouchLyricsCache(trackKey);
+		while (_lyricsCacheLru.Count > LyricsCacheMax)
+		{
+			string? oldest = _lyricsCacheLru.Last?.Value;
+			if (oldest == null)
+			{
+				break;
+			}
+			_lyricsCacheLru.RemoveLast();
+			_lyricsCache.Remove(oldest);
+		}
+	}
+
+	private static bool IsGoodSyncedLyrics(LyricsResult result) =>
+		result.Found && !result.Instrumental && result.Lines.Count > 0;
+
+	private void TouchLyricsCache(string trackKey)
+	{
+		LinkedListNode<string>? node = _lyricsCacheLru.Find(trackKey);
+		if (node != null)
+		{
+			_lyricsCacheLru.Remove(node);
+		}
+		_lyricsCacheLru.AddFirst(trackKey);
+	}
+
+	private bool CacheMatchesCurrentTrack(LyricsCacheEntry cached)
+	{
+		return string.Equals(cached.Title.Trim(), Title.Trim(), StringComparison.OrdinalIgnoreCase)
+			&& string.Equals(cached.Artist.Trim(), Artist.Trim(), StringComparison.OrdinalIgnoreCase);
+	}
+
+	private bool CachedLyricsNeedsDurationRefetch(LyricsCacheEntry cached)
+	{
+		if (_duration <= TimeSpan.FromSeconds(5.0))
+		{
+			return false;
+		}
+		// Any meaningful duration drift can mean LRC was aligned to the wrong length.
+		return Math.Abs((_duration - cached.Duration).TotalSeconds) >= 2.5;
+	}
+
+	private void RememberTrackMeta(string trackKey, string title, string artist, TimeSpan duration)
+	{
+		if (string.IsNullOrWhiteSpace(trackKey) || IsPlaceholderTitle(title) || string.IsNullOrWhiteSpace(artist))
+		{
+			return;
+		}
+		_lyricsTrackMeta[trackKey] = (title, artist, duration);
+	}
+
+	private void RememberNavLink(string fromKey, string toKey, int direction)
+	{
+		if (string.IsNullOrWhiteSpace(fromKey) || string.IsNullOrWhiteSpace(toKey)
+		    || string.Equals(fromKey, toKey, StringComparison.OrdinalIgnoreCase))
+		{
+			return;
+		}
+		if (direction >= 0)
+		{
+			_lyricsLinkNext[fromKey] = toKey;
+			_lyricsLinkPrev[toKey] = fromKey;
+		}
+		else
+		{
+			_lyricsLinkNext[toKey] = fromKey;
+			_lyricsLinkPrev[fromKey] = toKey;
+		}
+	}
+
+	/// <summary>
+	/// If we already met the next track (skip history), warm its cached lyrics in the background.
+	/// No album/queue discovery — only tracks we have seen before.
+	/// </summary>
+	private void PrefetchNextAfter(string currentKey)
+	{
+		if (!_lyricsMode || _disposed || string.IsNullOrWhiteSpace(currentKey))
+		{
+			return;
+		}
+		if (!_lyricsLinkNext.TryGetValue(currentKey, out string? nextKey) || string.IsNullOrWhiteSpace(nextKey))
+		{
+			return;
+		}
+		EnsurePrefetch(nextKey);
+	}
+
+	private void EnsurePrefetch(string trackKey)
+	{
+		if (!_lyricsMode || _disposed || string.IsNullOrWhiteSpace(trackKey))
+		{
+			return;
+		}
+		if (_lyricsCache.TryGetValue(trackKey, out LyricsCacheEntry? cached) && IsGoodSyncedLyrics(cached.Result))
+		{
+			return;
+		}
+		string title;
+		string artist;
+		TimeSpan duration;
+		if (_lyricsTrackMeta.TryGetValue(trackKey, out (string Title, string Artist, TimeSpan Duration) meta))
+		{
+			title = meta.Title;
+			artist = meta.Artist;
+			duration = meta.Duration;
+		}
+		else if (cached != null)
+		{
+			title = cached.Title;
+			artist = cached.Artist;
+			duration = cached.Duration;
+		}
+		else
+		{
+			return;
+		}
+		if (IsPlaceholderTitle(title) || string.IsNullOrWhiteSpace(artist))
+		{
+			return;
+		}
+		if (string.Equals(trackKey, _lyricsPrefetchKey, StringComparison.OrdinalIgnoreCase))
+		{
+			return;
+		}
+		try
+		{
+			_lyricsPrefetchCts?.Cancel();
+		}
+		catch
+		{
+		}
+		_lyricsPrefetchCts?.Dispose();
+		CancellationTokenSource cts = (_lyricsPrefetchCts = new CancellationTokenSource());
+		_lyricsPrefetchKey = trackKey;
+		_ = PrefetchLyricsAsync(trackKey, title, artist, duration, cts.Token);
+	}
+
+	private async Task PrefetchLyricsAsync(string trackKey, string title, string artist, TimeSpan duration, CancellationToken cancellationToken)
+	{
+		LyricsResult result;
+		try
+		{
+			result = await _lyrics.FetchAsync(title, artist, duration, cancellationToken).ConfigureAwait(false);
+		}
+		catch (OperationCanceledException)
+		{
+			return;
+		}
+		catch
+		{
+			return;
+		}
+		Application current = Application.Current;
+		Dispatcher? dispatcher = current != null ? ((DispatcherObject)current).Dispatcher : null;
+		if (dispatcher == null || cancellationToken.IsCancellationRequested)
+		{
+			return;
+		}
+		await dispatcher.InvokeAsync(() =>
+		{
+			if (_disposed || cancellationToken.IsCancellationRequested)
+			{
+				return;
+			}
+			StoreLyricsCache(trackKey, title, artist, duration, result);
+			RememberTrackMeta(trackKey, title, artist, duration);
+			if (string.Equals(_lyricsPrefetchKey, trackKey, StringComparison.OrdinalIgnoreCase))
+			{
+				_lyricsPrefetchKey = null;
+			}
+		});
 	}
 
 	private void SnapLyricsToPosition(TimeSpan position)
 	{
 		_lyricsFreezeScrub = false;
 		_lyricsLastPosition = position;
-		if (HasSession && !_lyricsLoading && !_lyricsDeferDisplay && _lyricsLines.Count != 0)
+		if (!HasSession || _lyricsLoading || _lyricsDeferDisplay || _lyricsLines.Count == 0)
 		{
-			var (text, text2, num, flag) = ResolveLyricsDisplay(position, 0);
-			if (num != _lyricsIndex || flag != _lyricsInGap || !string.Equals(text, LyricsCurrentLine, StringComparison.Ordinal) || !string.Equals(text2, LyricsNextLine, StringComparison.Ordinal))
-			{
-				_lyricsIndex = num;
-				_lyricsInGap = flag;
-				LyricsCurrentLine = text;
-				LyricsNextLine = text2;
-			}
+			return;
 		}
+		ApplyLyricsDisplay(ResolveLyricsDisplay(position, leadMs: 0), animate: false);
 	}
 
 	private void UpdateLyricsAt(TimeSpan position)
@@ -2833,27 +3377,19 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			}
 			return;
 		}
-		(string Current, string Preview, int Index, bool InGap) tuple = ResolveLyricsDisplay(position);
-		string item = tuple.Current;
-		string item2 = tuple.Preview;
-		int item3 = tuple.Index;
-		bool item4 = tuple.InGap;
 		_lyricsLastPosition = position;
-		if (item3 != _lyricsIndex || item4 != _lyricsInGap || !string.Equals(item, LyricsCurrentLine, StringComparison.Ordinal) || !string.Equals(item2, LyricsNextLine, StringComparison.Ordinal))
-		{
-			if (!_suppressLyricsLineAnim)
-			{
-				LyricsLineChanging?.Invoke(this, EventArgs.Empty);
-			}
-			_lyricsIndex = item3;
-			_lyricsInGap = item4;
-			LyricsCurrentLine = item;
-			LyricsNextLine = item2;
-		}
+		ApplyLyricsDisplay(ResolveLyricsDisplay(position), animate: true);
 	}
 
+	/// <summary>
+	/// 540ms lead; ♪ for long intros (≥10s) and empty timed lines.
+	/// </summary>
 	private (string Current, string Preview, int Index, bool InGap) ResolveLyricsDisplay(TimeSpan position, int leadMs = 540)
 	{
+		if (_lyricsLines.Count == 0)
+		{
+			return (Current: string.Empty, Preview: string.Empty, Index: -1, InGap: false);
+		}
 		TimeSpan timeSpan = position + TimeSpan.FromMilliseconds(Math.Max(0, leadMs));
 		int count = _lyricsLines.Count;
 		if (timeSpan < _lyricsLines[0].Start)
@@ -2862,7 +3398,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			string item = FormatLyricPreview(_lyricsLines[0].Text);
 			if (start >= LyricsGapThreshold)
 			{
-				return (Current: "♪", Preview: item, Index: -1, InGap: true);
+				return (Current: LyricsInstrumentalGlyph, Preview: item, Index: -1, InGap: true);
 			}
 			return (Current: _lyricsLines[0].Text, Preview: item, Index: -1, InGap: false);
 		}
@@ -2875,9 +3411,28 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		string item2 = ((num + 1 < count) ? FormatLyricPreview(_lyricsLines[num + 1].Text) : string.Empty);
 		if (string.IsNullOrWhiteSpace(lyricLine.Text))
 		{
-			return (Current: "♪", Preview: item2, Index: num, InGap: true);
+			return (Current: LyricsInstrumentalGlyph, Preview: item2, Index: num, InGap: true);
 		}
 		return (Current: lyricLine.Text, Preview: item2, Index: num, InGap: false);
+	}
+
+	private void ApplyLyricsDisplay((string Current, string Preview, int Index, bool InGap) state, bool animate)
+	{
+		if (state.Index == _lyricsIndex
+		    && state.InGap == _lyricsInGap
+		    && string.Equals(state.Current, LyricsCurrentLine, StringComparison.Ordinal)
+		    && string.Equals(state.Preview, LyricsNextLine, StringComparison.Ordinal))
+		{
+			return;
+		}
+		if (animate && !_suppressLyricsLineAnim)
+		{
+			LyricsLineChanging?.Invoke(this, EventArgs.Empty);
+		}
+		_lyricsIndex = state.Index;
+		_lyricsInGap = state.InGap;
+		LyricsCurrentLine = state.Current;
+		LyricsNextLine = state.Preview;
 	}
 
 	private static string FormatLyricPreview(string? text)

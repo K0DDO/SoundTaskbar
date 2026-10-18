@@ -10,7 +10,8 @@ public static class WidgetTransitionResolver
 		WidgetState to = request.Target;
 		if (!request.Animate)
 		{
-			return Plan(from, to, TransitionPrimitive.SnapState);
+			// Keep Intent — LyricsTrackRefresh still must commit deferred text after snap.
+			return Plan(from, to, request.Intent, TransitionPrimitive.SnapState);
 		}
 
 		if (request.Intent == TransitionIntent.Exit)

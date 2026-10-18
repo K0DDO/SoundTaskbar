@@ -45,11 +45,13 @@ Motion/                    универсальный layout engine (без WPF-
 ViewModels/
   WidgetState*.cs          immutable state + единственный planner двух видимых chip
   MediaViewModel.cs        SMTC refresh, primary timeline, demote, track-skip arm, volume
+  DiscordViewModel.cs      Discord process gate + mute/deafen/speak VU + Discord volume
   SideSessionViewModel.cs  parked chip state + local timeline clock + volume
   PairLayoutPlanner.cs     sticky primary/side для ровно 2 playing
 Services/
   MediaSessionService.cs   SMTC map, capture, transport, artwork decode
   AppVolumeService.cs      per-app volume/peak + IsAppRunning (кэш имён процессов)
+  DiscordRpcService.cs     Discord IPC StreamKit auth + voice settings/speaking
   LyricsService.cs         synced lyrics via lrclib.net (LRC)
   TaskbarHostService.cs    child на Shell_TrayWnd + region/reveal
   TaskbarAppearanceService.cs  tray sample → light/dark + accent
@@ -95,16 +97,17 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 - Геометрия правого chip имеет только `Single`, `PausedPlay`, `PlayPlay` (`RightChipBase`); других базовых состояний нет.
 - Левый chip — отдельное дополнение: сначала transition приходит в нужный right base, затем показывает дополнение.
 - Две paused-сессии не создают отдельный layout: остаётся `Single`.
-- Матрица V1–V14 / A/B/O строго через `WidgetTransitionResolver` → примитивы; legacy mega-сценарии (`LyricsEnter*`, `LyricsExit`, `PlayPlayMorph`, `DemoteWipe`) удалены.
-- Divider channel: show = divider→chip, hide = chip→divider; V9/V10 держат divider между заменой chip.
-- V5/V6: только `ChangeRightBaseWithChip` + `MorphLeftChip` (без hide). Побочные `ScheduleSideMorph` / SoftResize во время transition отключены.
-- V7: `ChangeRightBase` параллельно ждёт lyrics; `ShowLyricsChip` = divider→rail. V8: `HideLyricsChip` → `ChangeRightBase`.
-- V11: music справа — in-place; music слева при video справа — wipe/rebuild; оба video — `ShowVideoNotice`.
-- V13/V14: один `ShowVideoNotice` (reveal→hold→hide + `SetLyricsMode(false)`), restore pause+play через coordinator.
-- Видимы максимум два chip; `TransitionCoordinator` — единственный запускатель структурных анимаций.
-- Same-playback swap = cube; different-playback relocation = hide → commit → show.
-- Primary volume в pause+play = как solo. Track-skip primary/side. Empty SMTC grace 900ms.
-- Content cubes/volume вне engine; lyrics track-refresh — мягкий rail collapse/reopen.
+- **Временно:** структурные анимации блоков отключены (`SnapBlockLayout`, `Animate: false`).
+- Content-анимации работают: divider cube-swap, track-skip cube/slide, timeline slash-morph, lyrics line rise.
+- Ширины как в релизе **v0.2.0**: single=310, pause+play primary=282, play+play primary=250; lyrics+play = play+play.
+- Переходы режимов: PresentationState всегда enqueue в coordinator (не дропается); shell width форсится по `WidgetMode`; video-notice авто-закрытие через ~2.2s.
+- SoftResize parked chip мгновенный. Volume slider и collapse имени/времени синхронизированы.
+- play+play→pause+play: `SnapParkedChipAgainstDivider` сжимает host и Right-align к divider.
+- Prev/next: `PollTrackSkipAsync` fire-and-forget — нет cooldown от `RelayCommand._isRunning`.
+- Cold start / restart: SMTC `GetSessions` poll + WASAPI `IsActive`/peak → audible apps видны без pause/play.
+- Lyrics fetch/display restored to working `29499da` behavior (lrclib get/search + plain fallback, 80ms line lead); LRU cache + nav prefetch kept on top.
+- Lyrics cache: never downgrade good entry; recover empty from cache; skip-history neighbour only.
+- Discord strip (когда процесс Discord запущен): справа от media через divider; mute mic / deafen / speak VU / Discord.exe volume; shell += `DiscordViewModel.Chrome` (~108, +50 при volume open), media сдвигается влево. RPC = StreamKit client `207646673902501888` + overlay token; первый запуск может запросить consent в Discord.
 
 ### Perf (сделано в аудите)
 
@@ -140,6 +143,7 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 
 ## Следующие шаги
 
-1. Ручной прогон матрицы после strict cleanup (V5/V6, V7 wait∥shrink, V11×3, V13→V14).
-2. Перевести content-clocks swap/track-skip на общий `MotionClock`.
-3. Diff-based SMTC `RebuildSessions`; artwork content-hash; seek по клику.
+1. Проверить Discord strip: consent RPC, mute/deafen в voice channel, VU при говорении, volume Discord.exe.
+2. Вернуть структурные анимации блоков строго по матрице (сейчас полный snap).
+3. Перевести content-clocks swap/track-skip на общий `MotionClock`.
+4. Diff-based SMTC `RebuildSessions`; artwork content-hash; seek по клику.

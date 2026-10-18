@@ -212,12 +212,10 @@ public partial class MainWindow : ILayoutSurface
 		SourceText.Opacity = 1.0;
 		_pairNameCollapsed = frame.NameWidth < 0.5;
 
-		double shell = LayoutShellMath.ClampShell(frame.ShellWidth);
+		double mediaShell = LayoutShellMath.ClampShell(frame.ShellWidth);
+		double shell = WithDiscordChrome(mediaShell);
 		WidgetRoot.Width = shell;
-		if (_taskbarHost != null)
-		{
-			_taskbarHost.DesiredWidgetWidthDip = shell;
-		}
+		PushTaskbarShellWidth(mediaShell);
 		if (!double.IsNaN(frame.AnchorRight))
 		{
 			_lyricsLayoutAnchorRight = frame.AnchorRight;
@@ -367,145 +365,45 @@ public partial class MainWindow : ILayoutSurface
 		{
 			return Task.CompletedTask;
 		}
+		// Block geometry has no motion — always snap to the final layout.
+		_ = animate;
 		return Transitions.RequestAsync(new TransitionRequest(
 			target,
 			intent,
-			animate ?? _layoutReady));
+			Animate: false));
 	}
 
 	private async Task RunTransitionPlanAsync(TransitionPlan plan)
 	{
+		// Never let a stale lyrics/director flag block mode switches.
+		_lyricsSequenceBusy = false;
+		_lyricsSequenceClock?.Cancel();
+		_lyricsSequenceClock = null;
+
+		PrimarySwapEventArgs? swap = null;
 		_transitionApplying = true;
 		try
 		{
-			if (plan.Intent == TransitionIntent.LyricsTrackRefresh)
+			if (plan.Intent is TransitionIntent.Demote or TransitionIntent.LyricsSourceRestart
+				|| plan.Steps.Contains(TransitionPrimitive.CommitState))
 			{
-				await RunDirectorAsync(
-					LayoutScenarios.LyricsTrackRefresh(CaptureLayoutFrame(), this, BuildHooks()));
-				return;
+				CommitTransitionState(plan);
 			}
 
-			foreach (TransitionPrimitive step in plan.Steps)
+			// Snap to the plan target; if live state already moved on, finally re-requests.
+			SnapBlockLayout(plan.To);
+
+			if (plan.To.Left?.ContentKind == ChipContentKind.VideoNotice)
 			{
-				switch (step)
-				{
-					case TransitionPrimitive.HideWholeWidget:
-						await RunWidgetWipeAsync(show: false);
-						break;
-					case TransitionPrimitive.ShowWholeWidget:
-						await RunWidgetWipeAsync(show: true);
-						break;
-					case TransitionPrimitive.ChangeRightBase:
-					{
-						// V7: shrink right base in parallel with lyrics prep; reveal waits on readiness.
-						Task? lyricsPrep = null;
-						if (plan.Steps.Contains(TransitionPrimitive.ShowLyricsChip)
-							&& BuildHooks() is { WaitForLyricsReadyAsync: { } wait })
-						{
-							lyricsPrep = wait();
-						}
-						await RunDirectorAsync(
-							LayoutScenarios.RightBase(
-								CaptureLayoutFrame(),
-								this,
-								plan.To.RightBase,
-								animate: true),
-							lockShell: false);
-						if (lyricsPrep != null)
-						{
-							await lyricsPrep;
-						}
-						break;
-					}
-					case TransitionPrimitive.ChangeRightBaseWithDivider:
-						await RunDirectorAsync(
-							LayoutScenarios.RightBaseWithDivider(
-								CaptureLayoutFrame(),
-								this,
-								plan.To.RightBase),
-							lockShell: false);
-						break;
-					case TransitionPrimitive.ChangeRightBaseWithChip:
-						await RunDirectorAsync(
-							LayoutScenarios.RightBaseWithChip(
-								CaptureLayoutFrame(),
-								this,
-								plan.To.RightBase,
-								Math.Max(1.0, ParkedHost.ActualWidth)),
-							lockShell: false);
-						break;
-					case TransitionPrimitive.MorphLeftChip:
-						await RunLeftChipMorphAsync(plan.To);
-						break;
-					case TransitionPrimitive.HideChip:
-						await RunParkedMotionAsync(
-							open: false,
-							animate: true,
-							completeDismiss: !plan.To.Left.HasValue,
-							keepDividerOnClose: plan.Steps.Contains(
-								TransitionPrimitive.ChangeRightBaseWithDivider)
-								|| plan.To.Mode == WidgetMode.LyricsPlay,
-							closedBase: plan.From.RightBase);
-						break;
-					case TransitionPrimitive.ShowChip:
-						LeftChipSurface.SetPlaybackProgress(
-							plan.To.Mode == WidgetMode.PlayPlay ? 1.0 : 0.0);
-						await RunParkedMotionAsync(open: true, animate: true);
-						break;
-					case TransitionPrimitive.ShowLyricsChip:
-						await RunDirectorAsync(
-							LayoutScenarios.ShowLyricsChip(
-								CaptureLayoutFrame(),
-								this,
-								BuildHooks(),
-								videoNotice: false,
-								skipWait: plan.Steps.Contains(TransitionPrimitive.ChangeRightBase)));
-						break;
-					case TransitionPrimitive.PrepareLyricsChip:
-						await RunDirectorAsync(
-							LayoutScenarios.PrepareLyricsHidden(
-								CaptureLayoutFrame(),
-								this,
-								BuildHooks()));
-						break;
-					case TransitionPrimitive.ShowVideoNotice:
-						await RunDirectorAsync(
-							LayoutScenarios.VideoNotice(CaptureLayoutFrame(), this, BuildHooks()));
-						break;
-					case TransitionPrimitive.HideLyricsChip:
-						await RunDirectorAsync(
-							LayoutScenarios.HideLyricsChip(
-								CaptureLayoutFrame(),
-								this,
-								plan.From.RightBase,
-								keepDivider: plan.To.Left.HasValue));
-						break;
-					case TransitionPrimitive.Hold:
-					case TransitionPrimitive.HideVideoNotice:
-						// Included in ShowVideoNotice's reusable scenario.
-						break;
-					case TransitionPrimitive.Gap:
-						await Task.Delay(MotionTiming.GapMs);
-						break;
-					case TransitionPrimitive.CommitState:
-						CommitTransitionState(plan);
-						break;
-					case TransitionPrimitive.SnapState:
-						SettleColdStartLayout();
-						break;
-					case TransitionPrimitive.SwapChipContentCube:
-						if (_pendingPrimarySwap is { } swap)
-						{
-							_pendingPrimarySwap = null;
-							await RunPrimarySwapAnimationAsync(swap);
-						}
-						break;
-					case TransitionPrimitive.ReplaceChipContent:
-						// Content presenters are data-bound; their shared cube/track clocks
-						// remain content-only and do not compete with structural geometry.
-						break;
-				}
+				ScheduleVideoNoticeDismiss();
 			}
+			else
+			{
+				CancelVideoNoticeDismiss();
+			}
+
+			swap = _pendingPrimarySwap;
+			_pendingPrimarySwap = null;
 		}
 		finally
 		{
@@ -514,6 +412,126 @@ public partial class MainWindow : ILayoutSurface
 			{
 				_ = RequestPresentationStateAsync();
 			}
+		}
+
+		// Snap path skips LayoutScenarios.LyricsTrackRefresh — still must swap deferred lyrics text.
+		if (plan.Intent == TransitionIntent.LyricsTrackRefresh)
+		{
+			await FinishLyricsTrackRefreshSnapAsync();
+		}
+
+		// Content cube runs after structural snap so PresentationState updates are not dropped.
+		if (swap != null)
+		{
+			await RunPrimarySwapAnimationAsync(swap);
+		}
+	}
+
+	private async Task FinishLyricsTrackRefreshSnapAsync()
+	{
+		if (!_viewModel.HasSession || !_viewModel.IsLyricsMode)
+		{
+			return;
+		}
+		await _viewModel.WaitForLyricsReadyAsync();
+		if (!_viewModel.HasSession || !_viewModel.IsLyricsMode)
+		{
+			return;
+		}
+		_viewModel.CommitDeferredLyricsDisplay();
+		SyncLyricsTextBrush();
+	}
+
+	private void SnapBlockLayout(WidgetState target)
+	{
+		if (target.Mode == WidgetMode.Hidden)
+		{
+			CancelVideoNoticeDismiss();
+			_parkedOpen = false;
+			_parkedChipTarget = 0.0;
+			SealParkedReveal(0.0);
+			SnapLyricsRail(0.0);
+			ApplyShellWidth(MediaViewModel.SoloWidgetWidth);
+			if (_taskbarHost != null)
+			{
+				_taskbarHost.RevealFraction = 0.0;
+			}
+			_widgetShown = false;
+			_widgetShift.X = LayoutShellMath.WidgetRevealShift;
+			return;
+		}
+
+		SettleColdStartLayout();
+		// After settle: lock chip expand + visibility to the target mode (pause chip stays compact).
+		bool leftMedia = target.Left.HasValue && target.Left?.ContentKind == ChipContentKind.Media;
+		bool playPlay = target.Mode == WidgetMode.PlayPlay;
+		LeftChipSurface.SetPlaybackProgress(playPlay ? 1.0 : 0.0);
+		LeftChipSurface.SetReveal(leftMedia ? 1.0 : 0.0);
+		RightChipSurface.SetReveal(target.Right.HasValue ? 1.0 : 0.0);
+		if (leftMedia && target.Mode is WidgetMode.PausedPlay or WidgetMode.PlayPlay)
+		{
+			// play+play→pause+play: collapse meta and re-pin chip to the divider (Right).
+			SnapParkedChipAgainstDivider(playPlay);
+		}
+		ApplyShellWidth(ResolveShellWidth(target));
+		if (_taskbarHost != null)
+		{
+			_taskbarHost.RevealFraction = 1.0;
+		}
+		_widgetShown = true;
+		_widgetShift.X = 0.0;
+		_taskbarHost?.FlushRegion();
+	}
+
+	private double ResolveShellWidth(WidgetState target) => target.Mode switch
+	{
+		WidgetMode.LyricsPlay => _viewModel.LyricsFullShellWidth,
+		WidgetMode.PlayPlay => _viewModel.ComputePlayPlayCompositeWidth(Math.Max(1.0, _parkedChipTarget)),
+		WidgetMode.PausedPlay => _viewModel.ComputeParkedCompositeWidth(Math.Max(1.0, _parkedChipTarget)),
+		_ => MediaViewModel.SoloWidgetWidth,
+	};
+
+	private void ApplyShellWidth(double shell)
+	{
+		double mediaShell = LayoutShellMath.ClampShell(shell);
+		double total = WithDiscordChrome(mediaShell);
+		double left = Canvas.GetLeft(WidgetRoot);
+		double current = WidgetRoot.Width > 1.0 ? WidgetRoot.Width : total;
+		if (!double.IsNaN(left))
+		{
+			Canvas.SetLeft(WidgetRoot, left + current - total);
+		}
+		WidgetRoot.Width = total;
+		_viewModel.PublishWidgetWidth(mediaShell);
+		PushTaskbarShellWidth(mediaShell);
+	}
+
+	private void CancelVideoNoticeDismiss() => _videoNoticeEpoch++;
+
+	private async void ScheduleVideoNoticeDismiss()
+	{
+		int epoch = ++_videoNoticeEpoch;
+		try
+		{
+			await Task.Delay(LyricsVideoNoticeHoldMs).ConfigureAwait(true);
+			if (epoch != _videoNoticeEpoch || !_layoutReady)
+			{
+				return;
+			}
+			if (!_viewModel.IsLyricsMode || !_viewModel.IsVideo)
+			{
+				return;
+			}
+			await _viewModel.SetLyricsModeAsync(enabled: false).ConfigureAwait(true);
+			if (epoch != _videoNoticeEpoch)
+			{
+				return;
+			}
+			await RequestPresentationStateAsync().ConfigureAwait(true);
+		}
+		catch
+		{
+			// Ignore teardown races while the window closes.
 		}
 	}
 

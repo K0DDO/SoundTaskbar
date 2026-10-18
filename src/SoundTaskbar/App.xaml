@@ -3,13 +3,15 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              StartupUri="MainWindow.xaml">
     <Application.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibilityConverter" />
         <!-- Tall hit box; glyph stays visually small via ContentPresenter center. -->
         <Style x:Key="MediaButton" TargetType="Button">
             <Setter Property="Width" Value="26" />
             <Setter Property="Height" Value="36" />
             <Setter Property="MinHeight" Value="36" />
             <Setter Property="Foreground" Value="#F2F4F7" />
-            <Setter Property="Background" Value="Transparent" />
+            <!-- Near-transparent (not null) so empty glyph padding still hits. -->
+            <Setter Property="Background" Value="#01FFFFFF" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Cursor" Value="Hand" />
@@ -22,7 +24,8 @@
                                 Background="{TemplateBinding Background}"
                                 CornerRadius="4"
                                 Padding="0"
-                                VerticalAlignment="Stretch">
+                                VerticalAlignment="Stretch"
+                                HorizontalAlignment="Stretch">
                             <ContentPresenter HorizontalAlignment="Center"
                                               VerticalAlignment="Center" />
                         </Border>

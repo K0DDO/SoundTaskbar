@@ -69,8 +69,13 @@ public sealed class AppVolumeService : IDisposable
 			AudioSessionControl audioSessionControl = null;
 			float num = float.MinValue;
 			float num2 = 0f;
+			bool anyActive = false;
 			foreach (AudioSessionControl item in sessionList)
 			{
+				if (IsSessionActive(item))
+				{
+					anyActive = true;
+				}
 				float num3 = ReadPeak(item);
 				if (num3 > num2)
 				{
@@ -87,7 +92,12 @@ public sealed class AppVolumeService : IDisposable
 			{
 				return AppVolumeState.Missing;
 			}
-			return new AppVolumeState(Found: true, audioSessionControl.SimpleAudioVolume.Volume, audioSessionControl.SimpleAudioVolume.Mute, Math.Clamp(num2, 0f, 1f));
+			return new AppVolumeState(
+				Found: true,
+				audioSessionControl.SimpleAudioVolume.Volume,
+				audioSessionControl.SimpleAudioVolume.Mute,
+				Math.Clamp(num2, 0f, 1f),
+				anyActive);
 		}
 	}
 
@@ -299,17 +309,23 @@ public sealed class AppVolumeService : IDisposable
 	private static float Score(AudioSessionControl session, float peak)
 	{
 		float num = peak;
+		if (IsSessionActive(session))
+		{
+			num += 2f;
+		}
+		return num;
+	}
+
+	private static bool IsSessionActive(AudioSessionControl session)
+	{
 		try
 		{
-			if (session.State == AudioSessionState.AudioSessionStateActive)
-			{
-				num += 2f;
-			}
+			return session.State == AudioSessionState.AudioSessionStateActive;
 		}
 		catch
 		{
+			return false;
 		}
-		return num;
 	}
 
 	private static float ReadPeak(AudioSessionControl session)

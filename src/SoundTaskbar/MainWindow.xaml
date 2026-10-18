@@ -61,6 +61,7 @@
       </FrameworkElement.Resources>
       <MenuItem Name="AutostartMenuItem" Header="Запускать с Windows" IsCheckable="True" Click="OnAutostartClick" />
       <MenuItem Name="LyricsMenuItem" Header="Показать текст" IsCheckable="True" Click="OnLyricsClick" />
+      <MenuItem Name="DiscordMenuItem" Header="Отображать Discord" IsCheckable="True" Click="OnDiscordClick" />
       <MenuItem Header="Перезапустить" Click="OnRestartClick" />
       <Separator />
       <MenuItem Header="Выход" Click="OnExitClick" />
@@ -80,14 +81,14 @@
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
           <Grid Margin="0,0,2,0" VerticalAlignment="Center">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right" Opacity="{Binding CompactLayerOpacity}" Visibility="{Binding CompactOverlayVisibility}">
-              <Grid Name="ChipVolumeHost" Width="14" Height="16" Margin="0,0,4,0" ClipToBounds="True" VerticalAlignment="Center">
+              <Grid Name="ChipVolumeHost" Width="14" Height="36" Margin="0,0,4,0" ClipToBounds="True" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
-                  <Button Width="14" Height="16" Padding="0" IsEnabled="{Binding CanControlVolume}" ToolTip="{Binding SourceName}">
+                  <Button Width="14" Height="36" Padding="0" IsEnabled="{Binding CanControlVolume}" ToolTip="{Binding SourceName}">
                     <FrameworkElement.Style>
                       <Style TargetType="{x:Type Button}" BasedOn="{StaticResource CompactMediaButton}">
                         <Setter Property="Width" Value="14" />
-                        <Setter Property="Height" Value="16" />
-                        <Setter Property="MinHeight" Value="16" />
+                        <Setter Property="Height" Value="36" />
+                        <Setter Property="MinHeight" Value="36" />
                         <Setter Property="FontSize" Value="9" />
                         <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
                         <Setter Property="Padding" Value="0,1,0,0" />
@@ -163,14 +164,14 @@
                   </Button>
                 </Grid>
               </StackPanel>
-              <Grid Name="ChipVolumeHostExpanded" Column="1" Width="14" Height="16" Margin="0,0,4,0" ClipToBounds="True" VerticalAlignment="Center">
+              <Grid Name="ChipVolumeHostExpanded" Column="1" Width="14" Height="36" Margin="0,0,4,0" ClipToBounds="True" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
-                  <Button Name="ChipVolumeButton" Width="14" Height="16" Padding="0" IsEnabled="{Binding CanControlVolume}">
+                  <Button Name="ChipVolumeButton" Width="14" Height="36" Padding="0" IsEnabled="{Binding CanControlVolume}">
                     <FrameworkElement.Style>
                       <Style TargetType="{x:Type Button}" BasedOn="{StaticResource CompactMediaButton}">
                         <Setter Property="Width" Value="14" />
-                        <Setter Property="Height" Value="16" />
-                        <Setter Property="MinHeight" Value="16" />
+                        <Setter Property="Height" Value="36" />
+                        <Setter Property="MinHeight" Value="36" />
                         <Setter Property="FontSize" Value="9" />
                         <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
                         <Setter Property="Padding" Value="0,1,0,0" />
@@ -272,6 +273,7 @@
         <Grid Name="WidgetContent" VerticalAlignment="Center">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="Auto" />
@@ -378,15 +380,15 @@
             </Border>
             <Border VerticalAlignment="Top" Background="#D0121212" CornerRadius="2,2,0,0" IsHitTestVisible="False" Height="{Binding PeakCoverHeight}" />
           </Grid>
-          <Grid Name="VolumeHost" Column="2" Width="16" Height="16" Margin="0,0,2,0" ClipToBounds="True" VerticalAlignment="Center">
+          <Grid Name="VolumeHost" Column="2" Width="16" Height="36" Margin="0,0,2,0" ClipToBounds="True" VerticalAlignment="Center">
             <StackPanel Name="VolumePanel" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
               <Slider Name="VolumeSlider" Width="54" Margin="0,0,2,0" Style="{StaticResource VolumeSlider}" IsEnabled="{Binding CanControlVolume}" Value="{Binding Volume, Mode=TwoWay}" />
-              <Button Name="VolumeButton" Width="16" Height="16" Padding="0" VerticalAlignment="Center" IsEnabled="{Binding CanControlVolume}">
+              <Button Name="VolumeButton" Width="16" Height="36" Padding="0" VerticalAlignment="Center" IsEnabled="{Binding CanControlVolume}">
                 <FrameworkElement.Style>
                   <Style BasedOn="{StaticResource CompactMediaButton}" TargetType="{x:Type Button}">
                     <Setter Property="Width" Value="16" />
-                    <Setter Property="Height" Value="16" />
-                    <Setter Property="MinHeight" Value="16" />
+                    <Setter Property="Height" Value="36" />
+                    <Setter Property="MinHeight" Value="36" />
                     <Setter Property="FontSize" Value="10" />
                     <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
                     <Setter Property="Padding" Value="0,1,0,0" />
@@ -412,20 +414,75 @@
             </StackPanel>
           </Grid>
           <StackPanel Name="TransportHost" Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
-            <Grid Name="PreviousTransportClip" Width="16" Height="16" ClipToBounds="True" VerticalAlignment="Center">
-              <Button Name="PreviousButton" Style="{StaticResource CompactMediaButton}" Width="16" Height="16" MinHeight="16" VerticalAlignment="Center" HorizontalAlignment="Center" Command="{Binding PreviousCommand}">
+            <Grid Name="PreviousTransportClip" Width="16" Height="36" ClipToBounds="True" VerticalAlignment="Center">
+              <Button Name="PreviousButton" Style="{StaticResource CompactMediaButton}" Width="16" Height="36" MinHeight="36" VerticalAlignment="Center" HorizontalAlignment="Center" Command="{Binding PreviousCommand}">
                 <controls:TransportIcon x:Name="PreviousIcon" Foreground="#F2F4F7" Kind="{Binding PreviousIconKind}" Seconds="{Binding SeekSeconds}" />
               </Button>
             </Grid>
-            <Grid Name="PlayPauseTransportClip" Margin="2,0,0,0" ClipToBounds="True" VerticalAlignment="Center">
-              <Button Name="PlayPauseTransportButton" Style="{StaticResource PlayPauseButton}" Width="28" Height="28" MinHeight="28" HorizontalAlignment="Right" VerticalAlignment="Center" Command="{Binding PlayPauseCommand}">
+            <Grid Name="PlayPauseTransportClip" Margin="2,0,0,0" Height="36" ClipToBounds="True" VerticalAlignment="Center">
+              <Button Name="PlayPauseTransportButton" Style="{StaticResource PlayPauseButton}" Width="28" Height="36" MinHeight="36" HorizontalAlignment="Right" VerticalAlignment="Center" Command="{Binding PlayPauseCommand}">
                 <controls:PlayPauseIcon Width="11" Height="11" Foreground="#F2F4F7" IsPlaying="{Binding IsPlaying}" />
               </Button>
             </Grid>
-            <Grid Name="NextTransportClip" Width="16" Height="16" ClipToBounds="True" VerticalAlignment="Center">
-              <Button Name="NextTransportButton" Style="{StaticResource CompactMediaButton}" Width="16" Height="16" MinHeight="16" VerticalAlignment="Center" HorizontalAlignment="Center" Command="{Binding NextCommand}">
+            <Grid Name="NextTransportClip" Width="16" Height="36" ClipToBounds="True" VerticalAlignment="Center">
+              <Button Name="NextTransportButton" Style="{StaticResource CompactMediaButton}" Width="16" Height="36" MinHeight="36" VerticalAlignment="Center" HorizontalAlignment="Center" Command="{Binding NextCommand}">
                 <controls:TransportIcon x:Name="NextIcon" Foreground="#F2F4F7" Kind="{Binding NextIconKind}" Seconds="{Binding SeekSeconds}" />
               </Button>
+            </Grid>
+          </StackPanel>
+          <StackPanel Name="DiscordHost" Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center"
+                      DataContext="{Binding Discord}" Visibility="{Binding IsVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+            <Border Width="16.5" Height="28" Background="#00FFFFFF" VerticalAlignment="Center" Margin="4,0,0,0">
+              <Border Width="2.5" Height="28" CornerRadius="1.25" Background="#AAFFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
+            </Border>
+            <Grid Name="DiscordMicHost" Width="26" Height="36" ClipToBounds="True" VerticalAlignment="Center">
+              <Button Name="DiscordMicButton" Width="26" Height="36" MinHeight="36" Padding="0"
+                      HorizontalAlignment="Stretch" Style="{StaticResource CompactMediaButton}"
+                      FontFamily="Segoe MDL2 Assets" FontSize="11" Command="{Binding ToggleMuteCommand}"
+                      Content="{Binding MuteGlyph}" ToolTip="Mute microphone" />
+            </Grid>
+            <Grid Name="DiscordDeafenHost" Width="26" Height="36" ClipToBounds="True" VerticalAlignment="Center">
+              <Button Name="DiscordDeafenButton" Width="26" Height="36" MinHeight="36" Padding="0"
+                      HorizontalAlignment="Stretch" Style="{StaticResource CompactMediaButton}"
+                      FontFamily="Segoe MDL2 Assets" FontSize="11" Command="{Binding ToggleDeafenCommand}"
+                      Content="{Binding DeafenGlyph}" Foreground="{Binding DeafenBrush}" ToolTip="Deafen" />
+            </Grid>
+            <!-- Primary-chip volume: slider grows left, speaker stays pinned on the right. -->
+            <Grid Name="DiscordVolumeHost" Width="26" Height="36" ClipToBounds="True" VerticalAlignment="Center">
+              <StackPanel Name="DiscordVolumePanel" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <Slider Name="DiscordVolumeSlider" Width="50" Margin="0,0,2,0" Opacity="0" IsHitTestVisible="False"
+                        Style="{StaticResource VolumeSlider}" IsEnabled="{Binding CanControlVolume}"
+                        Value="{Binding DiscordAppVolume, Mode=TwoWay}" />
+                <Button Name="DiscordVolumeButton" Width="26" Height="36" MinHeight="36" Padding="0"
+                        VerticalAlignment="Center" IsEnabled="{Binding CanControlVolume}" ToolTip="Discord volume">
+                  <FrameworkElement.Style>
+                    <Style BasedOn="{StaticResource CompactMediaButton}" TargetType="{x:Type Button}">
+                      <Setter Property="Width" Value="26" />
+                      <Setter Property="Height" Value="36" />
+                      <Setter Property="MinHeight" Value="36" />
+                      <Setter Property="FontSize" Value="10" />
+                      <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
+                      <Setter Property="Padding" Value="0,1,0,0" />
+                      <Setter Property="Content" Value="{Binding VolumeGlyph}" />
+                      <Setter Property="Command" Value="{Binding ToggleVolumeCommand}" />
+                      <Setter Property="Foreground" Value="#F2F4F7" />
+                      <Style.Triggers>
+                        <DataTrigger Value="True" Binding="{Binding IsVolumeEditorOpen}">
+                          <Setter Property="Content" Value="{Binding AppMuteGlyph}" />
+                          <Setter Property="Command" Value="{Binding ToggleAppMuteCommand}" />
+                        </DataTrigger>
+                        <MultiDataTrigger>
+                          <MultiDataTrigger.Conditions>
+                            <Condition Value="True" Binding="{Binding IsVolumeEditorOpen}" />
+                            <Condition Value="True" Binding="{Binding IsEffectivelyMuted}" />
+                          </MultiDataTrigger.Conditions>
+                          <Setter Property="Foreground" Value="#EF4444" />
+                        </MultiDataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </FrameworkElement.Style>
+                </Button>
+              </StackPanel>
             </Grid>
           </StackPanel>
         </Grid>

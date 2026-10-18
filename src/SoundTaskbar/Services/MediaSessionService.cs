@@ -47,6 +47,28 @@ public sealed class MediaSessionService : IDisposable
 		_manager.CurrentSessionChanged += OnCurrentSessionChanged;
 		_manager.SessionsChanged += OnSessionsChanged;
 		RebuildSessions();
+		// After RequestAsync, GetSessions() often returns empty for ~100–500ms even when
+		// media is already playing. Poll briefly so a restart still sees active players.
+		for (int i = 0; i < 12 && !_disposed; i++)
+		{
+			int count;
+			lock (_gate)
+			{
+				count = _sessions.Count;
+			}
+			if (count > 0)
+			{
+				break;
+			}
+			await Task.Delay(100).ConfigureAwait(false);
+			RebuildSessions();
+		}
+		// One extra rebuild after a short settle — late SessionsChanged can race StartAsync.
+		if (!_disposed)
+		{
+			await Task.Delay(150).ConfigureAwait(false);
+			RebuildSessions();
+		}
 		RaiseChanged();
 	}
 

@@ -148,6 +148,8 @@ public partial class MainWindow : Window
 
 	private readonly SolidColorBrush _progressFillBrush = new SolidColorBrush(Color.FromRgb(158, 197, byte.MaxValue));
 
+	private readonly SolidColorBrush _discordMicBrush = new SolidColorBrush(Color.FromRgb(0xF2, 0xF4, 0xF7));
+
 	private TaskbarHostService? _taskbarHost;
 
 	private TaskbarAppearanceService? _appearance;
@@ -297,6 +299,8 @@ public partial class MainWindow : Window
 
 	private const int LyricsVideoNoticeHoldMs = 2200;
 
+	private int _videoNoticeEpoch;
+
 	private static double ParkedDividerWidth => 16.5;
 
 	private double ParkedReveal
@@ -345,6 +349,8 @@ public partial class MainWindow : Window
 		_viewModel.LyricsTrackRefreshing += OnLyricsTrackRefreshing;
 		_viewModel.LyricsSourceRestarting += OnLyricsSourceRestarting;
 		_viewModel.LyricsRestoreRequested += OnLyricsRestoreRequested;
+		_viewModel.Discord.VisibilityChanged += OnDiscordChromeChanged;
+		_viewModel.Discord.PropertyChanged += OnDiscordPropertyChanged;
 		foreach (SideSessionViewModel sideSession in _viewModel.SideSessions)
 		{
 			sideSession.PropertyChanged += OnSideSessionPropertyChanged;
@@ -362,6 +368,13 @@ public partial class MainWindow : Window
 		VolumeHost.Width = 16.0;
 		VolumeSlider.Opacity = 0.0;
 		VolumeSlider.IsHitTestVisible = false;
+		DiscordMicHost.Width = DiscordViewModel.MicHostWidth;
+		DiscordDeafenHost.Width = DiscordViewModel.DeafenHostWidth;
+		DiscordVolumeHost.Width = DiscordViewModel.VolumeClosedWidth;
+		DiscordVolumeSlider.Opacity = 0.0;
+		DiscordVolumeSlider.IsHitTestVisible = false;
+		DiscordMicButton.Foreground = _discordMicBrush;
+		SnapDiscordMicColor();
 		SingleHost.Opacity = 1.0;
 		SingleHost.IsHitTestVisible = true;
 		ParkedHost.Width = 0.0;
@@ -401,69 +414,321 @@ public partial class MainWindow : Window
 	{
 		bool isPlayPlay = _viewModel.IsPlayPlay;
 		SyncParkedListAlignment(isPlayPlay);
-		AnimateSourceNameForPair(_viewModel.ShowPairAppIcon, animate: false);
-		_pairNameCollapsed = _viewModel.ShowPairAppIcon;
 		_playPlayOpen = isPlayPlay;
-		if (!_viewModel.ShowParkedRail || ParkedList.Items.Count == 0)
+		if (_viewModel.IsLyricsMode)
 		{
 			_parkedOpen = false;
 			_parkedChipTarget = 0.0;
 			SealParkedReveal(0.0);
 			_viewModel.ApplyParkedCompositeWidth(null);
+			_lyricsPrimaryReady = true;
+			// Lyrics uses Play+Play shell (primary trim + left rail).
+			double playPlayShell = _viewModel.LyricsFullShellWidth;
+			_viewModel.PublishWidgetWidth(playPlayShell);
+			SnapLyricsRail(1.0);
+			ApplyLyricsPrimaryChrome(lyricsChrome: true);
+			SyncLyricsTextBrush();
+			SnapPrimaryVolumeEditorChrome();
 			if (_taskbarHost != null)
 			{
-				_taskbarHost.DesiredWidgetWidthDip = (_viewModel.IsLyricsMode ? _viewModel.LyricsPrimaryShellWidth : 310.0);
+				PushTaskbarShellWidth(playPlayShell, flush: true);
 			}
-			_lyricsPrimaryReady = _viewModel.IsLyricsMode;
-			SnapLyricsRail(0.0);
-			ApplyLyricsPrimaryChrome(lyricsChrome: _viewModel.IsLyricsMode);
-			SyncLyricsTextBrush();
 			return;
 		}
+
+		// Leaving lyrics (or any stale rail) must fully clear the text chip before pair/solo chrome.
+		_lyricsPrimaryReady = false;
+		CloseLyricsRailVisual();
+		ApplyLyricsPrimaryChrome(lyricsChrome: false, collapseParked: false);
+		SyncLyricsTextBrush();
+
+		if (!_viewModel.ShowParkedRail || ParkedList.Items.Count == 0)
+		{
+			_parkedOpen = false;
+			_parkedChipTarget = 0.0;
+			SealParkedReveal(0.0);
+			SnapPrimaryVolumeEditorChrome();
+			_viewModel.PublishWidgetWidth(MediaViewModel.SoloWidgetWidth);
+			WidgetRoot.Width = WithDiscordChrome(MediaViewModel.SoloWidgetWidth);
+			if (_taskbarHost != null)
+			{
+				PushTaskbarShellWidth(MediaViewModel.SoloWidgetWidth, flush: true);
+			}
+			return;
+		}
+
 		foreach (object item in (IEnumerable)ParkedList.Items)
 		{
 			if (item is SideSessionViewModel sideSessionViewModel)
 			{
-				sideSessionViewModel.ExpandProgress = (sideSessionViewModel.ShowExpandedMeta ? 1 : 0);
-				sideSessionViewModel.MetaRailWidth = (sideSessionViewModel.ShowExpandedMeta ? sideSessionViewModel.MeasuredMetaRailWidth : 0.0);
+				sideSessionViewModel.ExpandProgress = sideSessionViewModel.ShowExpandedMeta ? 1.0 : 0.0;
+				sideSessionViewModel.MetaRailWidth = sideSessionViewModel.ShowExpandedMeta
+					? sideSessionViewModel.MeasuredMetaRailWidth
+					: 0.0;
 			}
 		}
-		ParkedHost.IsHitTestVisible = true;
-		SnapChipVolumeHosts();
-		SyncChipMetaWidths(animate: false);
-		PushChipMetaHostWidths();
-		ParkedHost.BeginAnimation(FrameworkElement.WidthProperty, null);
-		ParkedHost.Width = double.NaN;
-		ParkedHost.Opacity = 1.0;
-		ParkedHost.UpdateLayout();
-		ParkedList.UpdateLayout();
-		double num = Math.Max(1.0, Math.Ceiling(MeasureParkedListWidth()));
-		if (num < 8.0)
-		{
-			num = (isPlayPlay ? 200 : 72);
-		}
-		_parkedChipTarget = num;
-		_parkedOpen = true;
-		SealParkedReveal(1.0);
-		ParkedHost.Width = num;
-		ParkedDivider.Width = ParkedDividerWidth;
-		ParkedDivider.Margin = new Thickness(0.0);
-		ParkedDivider.Opacity = 1.0;
+
+		// play+play keeps chip on the left of its slot; pause+play must hug the divider (right).
+		SyncParkedListAlignment(isPlayPlay);
+		SnapParkedChipAgainstDivider(isPlayPlay);
 		if (isPlayPlay)
 		{
-			_viewModel.ApplyPlayPlayCompositeWidth(num);
+			_viewModel.ApplyPlayPlayCompositeWidth(_parkedChipTarget);
 		}
 		else
 		{
-			_viewModel.ApplyParkedCompositeWidth(num);
+			_viewModel.ApplyParkedCompositeWidth(_parkedChipTarget);
 		}
 		SnapPausePlayVolumeChrome(collapsed: false);
+		SnapPrimaryVolumeEditorChrome();
 		if (_taskbarHost != null)
 		{
-			_taskbarHost.DesiredWidgetWidthDip = _viewModel.DesiredWidgetWidth;
-			_taskbarHost.FlushRegion();
+			PushTaskbarShellWidth(_viewModel.DesiredWidgetWidth, flush: true);
 		}
 		ApplyChipMarqueeScrims();
+	}
+
+	private double DiscordChrome => _viewModel.Discord.Chrome;
+
+	private double WithDiscordChrome(double mediaShell) =>
+		LayoutShellMath.ClampShell(mediaShell + DiscordChrome);
+
+	private void PushTaskbarShellWidth(double mediaShell, bool flush = false)
+	{
+		if (_taskbarHost == null)
+		{
+			return;
+		}
+		_taskbarHost.DesiredWidgetWidthDip = WithDiscordChrome(mediaShell);
+		if (flush)
+		{
+			_taskbarHost.FlushRegion();
+		}
+	}
+
+	private void OnDiscordChromeChanged(object? sender, EventArgs e)
+	{
+		if (!_layoutReady || _lyricsSequenceBusy || LayoutMotionBusy || _transitionApplying)
+		{
+			return;
+		}
+		double media = _viewModel.DesiredWidgetWidth > 1.0
+			? _viewModel.DesiredWidgetWidth
+			: MediaViewModel.SoloWidgetWidth;
+		double total = WithDiscordChrome(media);
+		double left = Canvas.GetLeft(WidgetRoot);
+		double current = WidgetRoot.Width > 1.0 ? WidgetRoot.Width : total;
+		if (!double.IsNaN(left))
+		{
+			Canvas.SetLeft(WidgetRoot, left + current - total);
+		}
+		WidgetRoot.Width = total;
+		PushTaskbarShellWidth(media, flush: true);
+	}
+
+	private void OnDiscordPropertyChanged(object? sender, PropertyChangedEventArgs e)
+	{
+		if (e.PropertyName == nameof(DiscordViewModel.IsVolumeEditorOpen))
+		{
+			AnimateDiscordVolumeEditor(_viewModel.Discord.IsVolumeEditorOpen);
+			return;
+		}
+		if (e.PropertyName is nameof(DiscordViewModel.MuteColor)
+			or nameof(DiscordViewModel.IsMuted)
+			or nameof(DiscordViewModel.IsDeafened)
+			or nameof(DiscordViewModel.IsSpeaking))
+		{
+			AnimateDiscordMicColor();
+		}
+	}
+
+	private void SnapDiscordMicColor()
+	{
+		_discordMicBrush.BeginAnimation(SolidColorBrush.ColorProperty, null);
+		_discordMicBrush.Color = _viewModel.Discord.MuteColor;
+	}
+
+	private void AnimateDiscordMicColor()
+	{
+		Color target = _viewModel.Discord.MuteColor;
+		if (_discordMicBrush.Color == target)
+		{
+			return;
+		}
+		_discordMicBrush.BeginAnimation(SolidColorBrush.ColorProperty, null);
+		// Fast white ↔ green (and snap-feel red for mute/deafen).
+		TimeSpan duration = TimeSpan.FromMilliseconds(
+			target.R > 0xE0 && target.G < 0x60 ? 90.0 : 120.0);
+		_discordMicBrush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation
+		{
+			To = target,
+			Duration = duration,
+			EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
+			FillBehavior = FillBehavior.HoldEnd
+		});
+	}
+
+	private void AnimateDiscordVolumeEditor(bool open)
+	{
+		// Same motion as primary VolumeHost: width + opacity together so the slider
+		// slides out of / back into the pinned speaker (ClipToBounds + Right align).
+		TimeSpan duration = TimeSpan.FromMilliseconds(260.0);
+		CubicEase ease = new CubicEase
+		{
+			EasingMode = open ? EasingMode.EaseOut : EasingMode.EaseIn
+		};
+		DiscordMicHost.IsHitTestVisible = !open;
+		DiscordDeafenHost.IsHitTestVisible = !open;
+		DiscordMicButton.IsHitTestVisible = !open;
+		DiscordDeafenButton.IsHitTestVisible = !open;
+		DiscordVolumeSlider.IsHitTestVisible = open;
+		DiscordVolumeButton.Width = DiscordViewModel.VolumeClosedWidth;
+		DiscordVolumeButton.Opacity = 1.0;
+		DiscordVolumeButton.IsHitTestVisible = true;
+
+		AnimateDiscordHostWidth(
+			DiscordMicHost,
+			open ? 0.0 : DiscordViewModel.MicHostWidth,
+			open ? DiscordViewModel.MicHostWidth : 0.0,
+			duration,
+			ease);
+		AnimateDiscordHostWidth(
+			DiscordDeafenHost,
+			open ? 0.0 : DiscordViewModel.DeafenHostWidth,
+			open ? DiscordViewModel.DeafenHostWidth : 0.0,
+			duration,
+			ease);
+		AnimateDiscordHostWidth(
+			DiscordVolumeHost,
+			open ? DiscordViewModel.VolumeOpenWidth : DiscordViewModel.VolumeClosedWidth,
+			open ? DiscordViewModel.VolumeClosedWidth : DiscordViewModel.VolumeOpenWidth,
+			duration,
+			ease);
+
+		DiscordVolumeSlider.BeginAnimation(UIElement.OpacityProperty, null);
+		DiscordVolumeSlider.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation
+		{
+			From = open ? 0.0 : (DiscordVolumeSlider.Opacity > 0.05 ? DiscordVolumeSlider.Opacity : 1.0),
+			To = open ? 1.0 : 0.0,
+			Duration = duration,
+			EasingFunction = ease,
+			FillBehavior = FillBehavior.HoldEnd
+		});
+	}
+
+	private static void AnimateDiscordHostWidth(
+		FrameworkElement host,
+		double to,
+		double fallbackFrom,
+		Duration duration,
+		IEasingFunction ease)
+	{
+		double from = host.ActualWidth > 0.5 ? host.ActualWidth : fallbackFrom;
+		host.BeginAnimation(FrameworkElement.WidthProperty, null);
+		host.BeginAnimation(FrameworkElement.WidthProperty, new DoubleAnimation
+		{
+			From = from,
+			To = to,
+			Duration = duration,
+			EasingFunction = ease,
+			FillBehavior = FillBehavior.HoldEnd
+		});
+	}
+
+	/// <summary>
+	/// Collapse/expand left chip to its mode size and pin it to the divider.
+	/// pause+play = Right align + compact width; play+play = Left align + expanded width.
+	/// </summary>
+	private void SnapParkedChipAgainstDivider(bool playPlay)
+	{
+		ParkedHost.IsHitTestVisible = true;
+		ParkedHost.BeginAnimation(FrameworkElement.WidthProperty, null);
+		ParkedDivider.BeginAnimation(FrameworkElement.WidthProperty, null);
+		SnapChipVolumeHosts();
+		SyncChipMetaWidths(animate: false);
+		PushChipMetaHostWidths();
+		// Clear any leftover expanded meta host width so measure is compact in pause+play.
+		for (int i = 0; i < ParkedList.Items.Count; i++)
+		{
+			if (ParkedList.Items[i] is not SideSessionViewModel side)
+			{
+				continue;
+			}
+			DependencyObject? container = ParkedList.ItemContainerGenerator.ContainerFromIndex(i);
+			if (container != null && FindDescendantByName(container, "ChipMetaHost") is FrameworkElement metaHost)
+			{
+				metaHost.BeginAnimation(FrameworkElement.WidthProperty, null);
+				metaHost.Width = side.ShowExpandedMeta ? side.MeasuredMetaRailWidth : 0.0;
+			}
+		}
+		ParkedHost.Opacity = 1.0;
+		ParkedHost.Width = double.NaN;
+		ParkedDivider.Opacity = 1.0;
+		ParkedDivider.Width = ParkedDividerWidth;
+		ParkedDivider.Margin = new Thickness(0.0);
+		ParkedHost.UpdateLayout();
+		ParkedList.UpdateLayout();
+		double measured = Math.Max(1.0, Math.Ceiling(MeasureParkedListWidth()));
+		if (measured < 8.0)
+		{
+			measured = playPlay ? 200.0 : 72.0;
+		}
+		_parkedChipTarget = measured;
+		_parkedOpen = true;
+		_playPlayOpen = playPlay;
+		SealParkedReveal(1.0);
+		ParkedHost.Width = measured;
+		ParkedHost.Opacity = 1.0;
+		ParkedDivider.Width = ParkedDividerWidth;
+		ParkedDivider.Opacity = 1.0;
+		SyncParkedListAlignment(playPlay);
+	}
+
+	/// <summary>Hide lyrics rail without touching parked chip/divider geometry.</summary>
+	private void CloseLyricsRailVisual()
+	{
+		_lyricsRailReveal = 0.0;
+		LyricsRailHost.BeginAnimation(FrameworkElement.WidthProperty, null);
+		LyricsRailHost.Width = 0.0;
+		LyricsRailHost.Opacity = 0.0;
+		LyricsRailHost.IsHitTestVisible = false;
+		StopLyricsCube(removeGhost: true);
+	}
+
+	/// <summary>
+	/// Keeps primary volume slider, source-name collapse, and time-text collapse in lockstep.
+	/// Layout snaps must not restore the name/time while the slider is still open.
+	/// </summary>
+	private void SnapPrimaryVolumeEditorChrome()
+	{
+		bool open = _viewModel.IsVolumeEditorOpen;
+		bool collapseName = open || _viewModel.ShowPairAppIcon;
+
+		VolumeHost.BeginAnimation(FrameworkElement.WidthProperty, null);
+		VolumeHost.Width = open ? 74.0 : 16.0;
+		VolumeSlider.BeginAnimation(UIElement.OpacityProperty, null);
+		VolumeSlider.Opacity = open ? 1.0 : 0.0;
+		VolumeSlider.IsHitTestVisible = open;
+		VolumeButton.BeginAnimation(FrameworkElement.WidthProperty, null);
+		VolumeButton.Width = 16.0;
+		VolumeButton.BeginAnimation(UIElement.OpacityProperty, null);
+		VolumeButton.Opacity = 1.0;
+		VolumeButton.IsHitTestVisible = true;
+
+		SourceNameHost.BeginAnimation(FrameworkElement.WidthProperty, null);
+		SourceNameHost.Width = collapseName ? 0.0 : double.NaN;
+		SourceText.BeginAnimation(UIElement.OpacityProperty, null);
+		SourceText.Opacity = 1.0;
+		_pairNameCollapsed = collapseName;
+
+		if (!_viewModel.IsLyricsMode || open)
+		{
+			TimeTextHost.BeginAnimation(FrameworkElement.WidthProperty, null);
+			TimeTextHost.Width = open ? 0.0 : double.NaN;
+			TimeTextHost.RenderTransform = Transform.Identity;
+			TimeText.BeginAnimation(UIElement.OpacityProperty, null);
+			TimeText.Opacity = open ? 0.0 : 1.0;
+		}
 	}
 
 	private void OnClosed(object? sender, EventArgs e)
@@ -480,6 +745,8 @@ public partial class MainWindow : Window
 		_viewModel.LyricsTrackRefreshing -= OnLyricsTrackRefreshing;
 		_viewModel.LyricsSourceRestarting -= OnLyricsSourceRestarting;
 		_viewModel.LyricsRestoreRequested -= OnLyricsRestoreRequested;
+		_viewModel.Discord.VisibilityChanged -= OnDiscordChromeChanged;
+		_viewModel.Discord.PropertyChanged -= OnDiscordPropertyChanged;
 		AbortLyricsSequenceAnims();
 		StopTrackSkipTimer();
 		DiscardTrackSkipFaces();
@@ -504,10 +771,8 @@ public partial class MainWindow : Window
 	{
 		if (e.PropertyName == nameof(MediaViewModel.PresentationState))
 		{
-			if (!_transitionApplying)
-			{
-				_ = RequestPresentationStateAsync();
-			}
+			// Always enqueue — coordinator coalesces while busy; never drop mode switches.
+			_ = RequestPresentationStateAsync();
 			return;
 		}
 		if (e.PropertyName == "IsVolumeEditorOpen")
@@ -524,7 +789,12 @@ public partial class MainWindow : Window
 			if (!_lyricsSequenceBusy)
 			{
 				SyncParkedListAlignment(_viewModel.ShowPairAppIcon || _viewModel.IsPlayPlay);
-				if (_viewModel.ShowPairAppIcon != _pairNameCollapsed)
+				if (_viewModel.IsVolumeEditorOpen)
+				{
+					// Name/time stay collapsed with the slider; only sync pair flag intent.
+					SnapPrimaryVolumeEditorChrome();
+				}
+				else if (_viewModel.ShowPairAppIcon != _pairNameCollapsed)
 				{
 					AnimateSourceNameForPair(_viewModel.ShowPairAppIcon, _layoutReady);
 				}
@@ -552,7 +822,7 @@ public partial class MainWindow : Window
 		{
 			if (_taskbarHost != null && !_widgetVisibilityBusy && _playPlayClock == null && !_lyricsSequenceBusy && !LayoutMotionBusy && !_transitionApplying && _lyricsSequenceClock == null)
 			{
-				_taskbarHost.DesiredWidgetWidthDip = _viewModel.DesiredWidgetWidth;
+				PushTaskbarShellWidth(_viewModel.DesiredWidgetWidth);
 			}
 			return;
 		}
@@ -701,14 +971,25 @@ public partial class MainWindow : Window
 	private void SnapLyricsRail(double reveal)
 	{
 		reveal = Math.Clamp(reveal, 0.0, 1.0);
-		double primary = _viewModel.LyricsPrimaryShellWidth;
-		double name = _pairNameCollapsed ? 0.0 : ReadSourceNameWidth(MeasureSourceNameWidth());
+		// Open: play+play primary + rail. Closed outside lyrics: full solo (310), not primary 250.
+		double shell = reveal < 0.01
+			? (_viewModel.IsLyricsMode
+				? _viewModel.LyricsPrimaryShellWidth
+				: MediaViewModel.SoloWidgetWidth)
+			: _viewModel.LyricsPrimaryShellWidth + LayoutShellMath.LyricsRailWidth * reveal;
+		double name = (_pairNameCollapsed || _viewModel.ShowPairAppIcon)
+			? 0.0
+			: ReadSourceNameWidth(MeasureSourceNameWidth());
+		double left = Canvas.GetLeft(WidgetRoot);
+		double currentShell = WidgetRoot.Width > 1.0 ? WidgetRoot.Width : shell;
+		double anchorRight = double.IsNaN(left) ? double.NaN : left + currentShell;
 		LayoutFrame frame = CaptureLayoutFrame().With(
-			shellWidth: primary + LayoutShellMath.LyricsRailWidth * reveal,
+			shellWidth: shell,
 			railReveal: reveal,
 			nameWidth: name,
 			parkedReveal: 0.0,
-			anchorRight: double.NaN);
+			dividerReveal: 0.0,
+			anchorRight: anchorRight);
 		ApplyLayoutFrame(frame);
 		_layout?.Snap(frame);
 	}
@@ -779,15 +1060,9 @@ public partial class MainWindow : Window
 			Dispatcher.Invoke(() => OnLyricsRestoreRequested(sender, e));
 			return;
 		}
-		_transitionApplying = true;
-		try
-		{
-			await _viewModel.SetLyricsModeAsync(enabled: true);
-		}
-		finally
-		{
-			_transitionApplying = false;
-		}
+		_lyricsSequenceBusy = false;
+		CancelVideoNoticeDismiss();
+		await _viewModel.SetLyricsModeAsync(enabled: true);
 		if (!_layoutReady)
 		{
 			SettleColdStartLayout();
@@ -908,8 +1183,8 @@ public partial class MainWindow : Window
 			Canvas.SetTop(textBlock, val.Y);
 			Panel.SetZIndex(textBlock, 60);
 			SwapOverlay.Children.Add(textBlock);
-			FrameworkElement frameworkElement = null;
-			TranslateTransform translateTransform2 = null;
+			FrameworkElement? frameworkElement = null;
+			TranslateTransform? translateTransform2 = null;
 			if (LyricsNextText.Visibility == Visibility.Visible && !string.IsNullOrEmpty(LyricsNextText.Text) && LyricsNextText.Opacity > 0.05)
 			{
 				translateTransform2 = new TranslateTransform(0.0, 0.0);
@@ -955,7 +1230,7 @@ public partial class MainWindow : Window
 			_lyricsNextGhostSlide = translateTransform2;
 			_lyricsNextSlide = translateTransform4;
 			ApplyLyricsAdvanceFrame(0.0);
-			((DispatcherObject)this).Dispatcher.BeginInvoke((Delegate)new Action(StartLyricsAdvanceClock), (DispatcherPriority)7, Array.Empty<object>());
+			Dispatcher.BeginInvoke(new Action(StartLyricsAdvanceClock), DispatcherPriority.Render);
 		}
 	}
 
@@ -1014,13 +1289,11 @@ public partial class MainWindow : Window
 		{
 			_lyricsNextSlide.Y = _lyricsNextRiseFrom * (1.0 - t);
 		}
-		LyricsNextText.Opacity = (string.IsNullOrEmpty(_viewModel.LyricsNextLine) ? 0.0 : t);
+		LyricsNextText.Opacity = string.IsNullOrEmpty(_viewModel.LyricsNextLine) ? 0.0 : t;
 	}
 
 	private void StopLyricsCube(bool removeGhost)
 	{
-		//IL_00d2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_011b: Unknown result type (might be due to invalid IL or missing references)
 		_lyricsAdvanceClock?.Cancel();
 		_lyricsAdvanceClock = null;
 		_lyricsLineAdvancing = false;
@@ -1063,7 +1336,7 @@ public partial class MainWindow : Window
 			}
 		}
 		ApplyChipMarqueeScrims();
-		if (_layoutReady && !_transitionApplying)
+		if (_layoutReady)
 		{
 			_ = RequestPresentationStateAsync();
 		}
@@ -1149,10 +1422,7 @@ public partial class MainWindow : Window
 		ParkedDivider.Width = ParkedDividerWidth;
 		ParkedDivider.Margin = new Thickness(0.0);
 		ParkedDivider.Opacity = 1.0;
-		if (_taskbarHost != null)
-		{
-			_taskbarHost.DesiredWidgetWidthDip = shellWidth;
-		}
+		PushTaskbarShellWidth(shellWidth);
 	}
 
 	private void SyncParkedListAlignment(bool playPlay)
@@ -1202,42 +1472,16 @@ public partial class MainWindow : Window
 		{
 			return;
 		}
-		double from = ((ParkedHost.ActualWidth > 1.0) ? ParkedHost.ActualWidth : _parkedChipTarget);
 		SnapChipVolumeHosts();
 		ParkedHost.BeginAnimation(FrameworkElement.WidthProperty, null);
 		ParkedHost.Width = double.NaN;
 		ParkedHost.UpdateLayout();
 		ParkedList.UpdateLayout();
 		double to = Math.Max(1.0, Math.Ceiling(MeasureParkedListWidth()));
-		ParkedHost.Width = from;
-		if (Math.Abs(to - from) < 0.5)
-		{
-			_viewModel.ApplyParkedCompositeWidth(to);
-			return;
-		}
 		_parkedChipTarget = to;
-		double shellFrom = _taskbarHost?.DesiredWidgetWidthDip ?? _viewModel.ComputeParkedCompositeWidth(from);
-		double shellTo = _viewModel.ComputeParkedCompositeWidth(to);
-		CubicEase ease = new CubicEase
-		{
-			EasingMode = ((to > from) ? EasingMode.EaseOut : EasingMode.EaseIn)
-		};
-		AnimationClockHolder animationClockHolder = new AnimationClockHolder();
-		animationClockHolder.ProgressChanged = (Action<double>)Delegate.Combine(animationClockHolder.ProgressChanged, (Action<double>)((double t) =>
-		{
-			double width = from + (to - from) * t;
-			ParkedHost.Width = width;
-			if (_taskbarHost != null)
-			{
-				_taskbarHost.DesiredWidgetWidthDip = shellFrom + (shellTo - shellFrom) * t;
-			}
-		}));
-		animationClockHolder.Start(0.0, 1.0, TimeSpan.FromMilliseconds(260.0), ease, () =>
-		{
-			ParkedHost.Width = to;
-			_viewModel.ApplyParkedCompositeWidth(to);
-			_taskbarHost?.FlushRegion();
-		});
+		ParkedHost.Width = to;
+		_viewModel.ApplyParkedCompositeWidth(to);
+		_taskbarHost?.FlushRegion();
 	}
 
 	private void AnimatePlayPlaySideVolume(SideSessionViewModel side)
@@ -1498,19 +1742,15 @@ public partial class MainWindow : Window
 		}
 		if (_viewModel.IsLyricsMode)
 		{
-			if (_taskbarHost != null)
-			{
-				_taskbarHost.DesiredWidgetWidthDip = _viewModel.LyricsPrimaryShellWidth + LyricsRailWidthDip * _lyricsRailReveal;
-			}
+			PushTaskbarShellWidth(_viewModel.LyricsPrimaryShellWidth + LyricsRailWidthDip * _lyricsRailReveal);
 		}
 		else
 		{
-			double num = 28.0 + (_playPlayOpen ? 32.0 : 0.0);
-			double desiredWidgetWidthDip = 310.0 + p * (_parkedChipTarget + 16.5 - num);
-			if (_taskbarHost != null)
-			{
-				_taskbarHost.DesiredWidgetWidthDip = desiredWidgetWidthDip;
-			}
+			// v0.2.0: trim = pause(28) + optional play/play extra(32)
+			double trim = MediaViewModel.PausePlayTrim + (_playPlayOpen ? MediaViewModel.PlayPlayExtraTrim : 0.0);
+			double desiredWidgetWidthDip = MediaViewModel.SoloWidgetWidth
+				+ p * (_parkedChipTarget + MediaViewModel.PausePlayDividerChrome - trim);
+			PushTaskbarShellWidth(desiredWidgetWidthDip);
 		}
 	}
 
@@ -1831,10 +2071,17 @@ public partial class MainWindow : Window
 
 	private void AnimateSourceNameForVolume(bool volumeOpen, Duration duration, IEasingFunction ease)
 	{
-		if (!_viewModel.ShowPairAppIcon)
+		// Pair/lyrics already keep the name collapsed; solo shares that slot with the slider.
+		if (_viewModel.ShowPairAppIcon)
 		{
-			AnimateSourceNameWidth(volumeOpen, animate: true, duration, ease);
+			if (volumeOpen)
+			{
+				_pairNameCollapsed = true;
+			}
+			return;
 		}
+		AnimateSourceNameWidth(volumeOpen, animate: true, duration, ease);
+		_pairNameCollapsed = volumeOpen;
 	}
 
 	private void AnimateTimeTextForVolume(bool volumeOpen, Duration duration, IEasingFunction ease)
@@ -1920,17 +2167,23 @@ public partial class MainWindow : Window
 
 	private void AnimateSourceNameForPair(bool pair, bool animate, int? phaseDurationMs = null, int beginMs = 0)
 	{
-		if ((!_viewModel.IsVolumeEditorOpen || pair) && !((pair == _pairNameCollapsed) & animate))
+		// Never expand the source name while the volume slider is open — they share the same slot.
+		if (_viewModel.IsVolumeEditorOpen && !pair)
 		{
-			TimeSpan timeSpan = TimeSpan.FromMilliseconds(phaseDurationMs ?? 520);
-			CubicEase ease = new CubicEase
-			{
-				// Collapse: EaseIn. Expand (show app name): EaseOut so it doesn't feel late.
-				EasingMode = pair ? EasingMode.EaseIn : EasingMode.EaseOut
-			};
-			AnimateSourceNameWidth(pair, animate, timeSpan, ease, TimeSpan.FromMilliseconds(Math.Max(0, beginMs)));
-			_pairNameCollapsed = pair;
+			return;
 		}
+		if ((pair == _pairNameCollapsed) & animate)
+		{
+			return;
+		}
+		TimeSpan timeSpan = TimeSpan.FromMilliseconds(phaseDurationMs ?? 520);
+		CubicEase ease = new CubicEase
+		{
+			// Collapse: EaseIn. Expand (show app name): EaseOut so it doesn't feel late.
+			EasingMode = pair ? EasingMode.EaseIn : EasingMode.EaseOut
+		};
+		AnimateSourceNameWidth(pair, animate, timeSpan, ease, TimeSpan.FromMilliseconds(Math.Max(0, beginMs)));
+		_pairNameCollapsed = pair;
 	}
 
 	private void AnimateSourceNameWidth(bool collapse, bool animate, Duration duration, IEasingFunction ease, TimeSpan? beginTime = null)
@@ -3201,6 +3454,13 @@ public partial class MainWindow : Window
 	{
 		AutostartMenuItem.IsChecked = StartupService.IsEnabled;
 		LyricsMenuItem.IsChecked = _viewModel.IsLyricsMode;
+		DiscordMenuItem.IsChecked = _viewModel.Discord.ShowDiscord;
+	}
+
+	private void OnDiscordClick(object sender, RoutedEventArgs e)
+	{
+		_viewModel.Discord.ShowDiscord = DiscordMenuItem.IsChecked;
+		DiscordMenuItem.IsChecked = _viewModel.Discord.ShowDiscord;
 	}
 
 	private void OnAutostartClick(object sender, RoutedEventArgs e)
@@ -3218,11 +3478,13 @@ public partial class MainWindow : Window
 	private async void OnLyricsClick(object sender, RoutedEventArgs e)
 	{
 		bool want = LyricsMenuItem.IsChecked;
-		if (_lyricsSequenceBusy || want == _viewModel.IsLyricsMode)
+		_lyricsSequenceBusy = false;
+		if (want == _viewModel.IsLyricsMode)
 		{
 			LyricsMenuItem.IsChecked = _viewModel.IsLyricsMode;
+			return;
 		}
-		else if (!_layoutReady)
+		if (!_layoutReady)
 		{
 			_viewModel.LockLyricsShell(locked: false);
 			await _viewModel.SetLyricsModeAsync(want);
@@ -3230,21 +3492,12 @@ public partial class MainWindow : Window
 			SnapLyricsRail(want ? 1 : 0);
 			ApplyLyricsPrimaryChrome(lyricsChrome: want);
 			LyricsMenuItem.IsChecked = _viewModel.IsLyricsMode;
+			return;
 		}
-		else
-		{
-			_transitionApplying = true;
-			try
-			{
-				await _viewModel.SetLyricsModeAsync(want);
-			}
-			finally
-			{
-				_transitionApplying = false;
-			}
-			await RequestPresentationStateAsync();
-			LyricsMenuItem.IsChecked = _viewModel.IsLyricsMode;
-		}
+		CancelVideoNoticeDismiss();
+		await _viewModel.SetLyricsModeAsync(want);
+		await RequestPresentationStateAsync();
+		LyricsMenuItem.IsChecked = _viewModel.IsLyricsMode;
 	}
 
 	private void OnRestartClick(object sender, RoutedEventArgs e)
