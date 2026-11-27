@@ -11,7 +11,7 @@ using System.Threading.Tasks;
 
 namespace SoundTaskbar.Services;
 
-public sealed class LyricsService : IDisposable
+public sealed class LyricsService : Abstractions.ILyricsGateway
 {
 	private delegate void ConsiderCandidate(LyricsResult? candidate, string? gotTitle, string? gotArtist, double? gotDurationSec, int sourceRank, bool synced);
 

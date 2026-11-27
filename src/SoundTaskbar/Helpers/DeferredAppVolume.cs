@@ -1,6 +1,6 @@
 using System;
 using System.Windows.Threading;
-using SoundTaskbar.Services;
+using SoundTaskbar.Abstractions;
 
 namespace SoundTaskbar.Helpers;
 
@@ -10,7 +10,7 @@ namespace SoundTaskbar.Helpers;
 /// </summary>
 public sealed class DeferredAppVolume : IDisposable
 {
-	private readonly AppVolumeService _volume;
+	private readonly IAppVolumeGateway _volume;
 	private readonly DispatcherTimer _timer;
 	private readonly Func<string?, float, bool>? _trySet;
 	private string? _appId;
@@ -18,7 +18,7 @@ public sealed class DeferredAppVolume : IDisposable
 	private bool _hasPending;
 	private bool _disposed;
 
-	public DeferredAppVolume(AppVolumeService volume, Func<string?, float, bool>? trySet = null)
+	public DeferredAppVolume(IAppVolumeGateway volume, Func<string?, float, bool>? trySet = null)
 	{
 		_volume = volume;
 		_trySet = trySet;

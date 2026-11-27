@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.CodeDom.Compiler;
 using System.Collections;
 using System.Collections.Generic;
@@ -20,6 +20,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using SoundTaskbar.Abstractions;
 using SoundTaskbar.Controls;
 using SoundTaskbar.Motion;
 using SoundTaskbar.Services;
@@ -132,7 +133,10 @@ public partial class MainWindow : Window
 
 	private static readonly DependencyProperty ParkedRevealProperty = DependencyProperty.Register("ParkedReveal", typeof(double), typeof(MainWindow), new PropertyMetadata((object)0.0, (PropertyChangedCallback)OnParkedRevealChanged));
 
-	private readonly MediaViewModel _viewModel = new MediaViewModel();
+	private readonly MediaViewModel _viewModel;
+
+	/// <summary>Orchestration seam over the same instance as <see cref="_viewModel"/> (events, lifecycle).</summary>
+	private readonly IMediaOrchestrator _media;
 
 	private readonly EventHandler<TaskbarAppearance> _appearanceHandler;
 
@@ -150,9 +154,9 @@ public partial class MainWindow : Window
 
 	private readonly SolidColorBrush _discordMicBrush = new SolidColorBrush(Color.FromRgb(0xF2, 0xF4, 0xF7));
 
-	private TaskbarHostService? _taskbarHost;
+	private Abstractions.ITaskbarHost? _taskbarHost;
 
-	private TaskbarAppearanceService? _appearance;
+	private Abstractions.ITaskbarAppearanceSource? _appearance;
 
 	private bool _parkedOpen;
 
@@ -329,8 +333,10 @@ public partial class MainWindow : Window
 		window.ApplyParkedReveal((double)e.NewValue);
 	}
 
-	public MainWindow()
+	public MainWindow(MediaViewModel viewModel)
 	{
+		_viewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
+		_media = viewModel;
 		InitializeComponent();
 		DataContext = _viewModel;
 		_appearanceHandler = (object? _, TaskbarAppearance appearance) =>
@@ -341,18 +347,18 @@ public partial class MainWindow : Window
 		{
 			ApplyLayout(layout);
 		};
-		_viewModel.PropertyChanged += OnViewModelPropertyChanged;
+		_media.PropertyChanged += OnViewModelPropertyChanged;
 		_viewModel.SideSessions.CollectionChanged += OnSideSessionsChanged;
-		_viewModel.ParkedLayoutChanged += OnParkedLayoutChanged;
-		_viewModel.PrimarySwapping += OnPrimarySwapping;
-		_viewModel.PlayPlayDemoting += OnPlayPlayDemoting;
-		_viewModel.TrackSkipPreparing += OnTrackSkipPreparing;
-		_viewModel.TrackSkipping += OnTrackSkipping;
-		_viewModel.TrackSkipCancelled += OnTrackSkipCancelled;
-		_viewModel.LyricsLineChanging += OnLyricsLineChanging;
-		_viewModel.LyricsTrackRefreshing += OnLyricsTrackRefreshing;
-		_viewModel.LyricsSourceRestarting += OnLyricsSourceRestarting;
-		_viewModel.LyricsRestoreRequested += OnLyricsRestoreRequested;
+		_media.ParkedLayoutChanged += OnParkedLayoutChanged;
+		_media.PrimarySwapping += OnPrimarySwapping;
+		_media.PlayPlayDemoting += OnPlayPlayDemoting;
+		_media.TrackSkipPreparing += OnTrackSkipPreparing;
+		_media.TrackSkipping += OnTrackSkipping;
+		_media.TrackSkipCancelled += OnTrackSkipCancelled;
+		_media.LyricsLineChanging += OnLyricsLineChanging;
+		_media.LyricsTrackRefreshing += OnLyricsTrackRefreshing;
+		_media.LyricsSourceRestarting += OnLyricsSourceRestarting;
+		_media.LyricsRestoreRequested += OnLyricsRestoreRequested;
 		_viewModel.Discord.VisibilityChanged += OnDiscordChromeChanged;
 		_viewModel.Discord.PropertyChanged += OnDiscordPropertyChanged;
 		foreach (SideSessionViewModel sideSession in _viewModel.SideSessions)
@@ -401,7 +407,7 @@ public partial class MainWindow : Window
 		_appearance.Changed += _appearanceHandler;
 		_appearance.Start();
 		ApplyAppearance(_appearance.Current);
-		await _viewModel.InitializeAsync();
+		await _media.InitializeAsync();
 		await ((DispatcherObject)this).Dispatcher.InvokeAsync((Action)(() =>
 		{
 		}), (DispatcherPriority)6);
@@ -603,7 +609,7 @@ public partial class MainWindow : Window
 	{
 		if (e.PropertyName == nameof(DiscordViewModel.IsVolumeEditorOpen))
 		{
-			AnimateDiscordVolumeEditor(_viewModel.Discord.IsVolumeEditorOpen);
+			ContentAnimator.AnimateDiscordVolumeEditor(_viewModel.Discord.IsVolumeEditorOpen);
 			return;
 		}
 		if (e.PropertyName is nameof(DiscordViewModel.MuteColor)
@@ -862,18 +868,18 @@ public partial class MainWindow : Window
 
 	private void OnClosed(object? sender, EventArgs e)
 	{
-		_viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+		_media.PropertyChanged -= OnViewModelPropertyChanged;
 		_viewModel.SideSessions.CollectionChanged -= OnSideSessionsChanged;
-		_viewModel.ParkedLayoutChanged -= OnParkedLayoutChanged;
-		_viewModel.PrimarySwapping -= OnPrimarySwapping;
-		_viewModel.PlayPlayDemoting -= OnPlayPlayDemoting;
-		_viewModel.TrackSkipPreparing -= OnTrackSkipPreparing;
-		_viewModel.TrackSkipping -= OnTrackSkipping;
-		_viewModel.TrackSkipCancelled -= OnTrackSkipCancelled;
-		_viewModel.LyricsLineChanging -= OnLyricsLineChanging;
-		_viewModel.LyricsTrackRefreshing -= OnLyricsTrackRefreshing;
-		_viewModel.LyricsSourceRestarting -= OnLyricsSourceRestarting;
-		_viewModel.LyricsRestoreRequested -= OnLyricsRestoreRequested;
+		_media.ParkedLayoutChanged -= OnParkedLayoutChanged;
+		_media.PrimarySwapping -= OnPrimarySwapping;
+		_media.PlayPlayDemoting -= OnPlayPlayDemoting;
+		_media.TrackSkipPreparing -= OnTrackSkipPreparing;
+		_media.TrackSkipping -= OnTrackSkipping;
+		_media.TrackSkipCancelled -= OnTrackSkipCancelled;
+		_media.LyricsLineChanging -= OnLyricsLineChanging;
+		_media.LyricsTrackRefreshing -= OnLyricsTrackRefreshing;
+		_media.LyricsSourceRestarting -= OnLyricsSourceRestarting;
+		_media.LyricsRestoreRequested -= OnLyricsRestoreRequested;
 		_viewModel.Discord.VisibilityChanged -= OnDiscordChromeChanged;
 		_viewModel.Discord.PropertyChanged -= OnDiscordPropertyChanged;
 		AbortLyricsSequenceAnims();
@@ -893,7 +899,7 @@ public partial class MainWindow : Window
 			_appearance.Changed -= _appearanceHandler;
 			_appearance.Dispose();
 		}
-		_viewModel.Dispose();
+		_media.Dispose();
 	}
 
 	private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -906,7 +912,7 @@ public partial class MainWindow : Window
 		}
 		if (e.PropertyName == "IsVolumeEditorOpen")
 		{
-			AnimateVolumeEditor(_viewModel.IsVolumeEditorOpen);
+			ContentAnimator.AnimateVolumeEditor(_viewModel.IsVolumeEditorOpen);
 			return;
 		}
 		if (e.PropertyName == "ShowParkedRail")
@@ -999,7 +1005,9 @@ public partial class MainWindow : Window
 		LyricsCurrentText.LineHeight = (isLyricsInstrumentalBlock ? 12 : 10);
 		if (!_lyricsLineAdvancing)
 		{
-			LyricsCurrentText.Foreground = ((isLyricsStatus | isLyricsInstrumentalBlock) ? _mutedBrush : _titleBrush);
+			// Gap ♪ is a normal lyric slot — same bright foreground as sung lines.
+			// Only status ("текст не найден") stays muted.
+			LyricsCurrentText.Foreground = isLyricsStatus ? _mutedBrush : _titleBrush;
 		}
 		LyricsNextText.Foreground = _lyricsNextBrush;
 		bool flag = !isLyricsStatus && !string.IsNullOrEmpty(_viewModel.LyricsNextLine);

@@ -12,7 +12,7 @@ using Windows.Storage.Streams;
 
 namespace SoundTaskbar.Services;
 
-public sealed class MediaSessionService : IDisposable
+public sealed class MediaSessionService : Abstractions.IMediaSessionGateway
 {
 	public const int SeekStepSeconds = 10;
 

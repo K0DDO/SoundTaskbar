@@ -35,39 +35,30 @@ dotnet publish src/SoundTaskbar -p:PublishProfile=win-x64   # → dist\SoundTask
 ## Архитектура (карта файлов)
 
 ```
-App.xaml(.cs)              mutex, autostart, errors.log, restart
-MainWindow.xaml(.cs)       content-морфы (swap/track-skip/volume) + state dispatch
-MainWindow.Motion.cs       chip adapters + `TransitionCoordinator` → `LayoutDirector`
-Motion/                    универсальный layout engine (без WPF-сценариев):
-                           LayoutFrame, MotionClock, MotionQueue, Motion фазы,
-                           LayoutDirector, LayoutScenarios, resolver/coordinator,
-                           ILayoutSurface, IChipSurface, LayoutHooks
-ViewModels/
-  WidgetState*.cs          immutable state + единственный planner двух видимых chip
-  MediaViewModel.cs        SMTC refresh, primary timeline, demote, track-skip arm, volume
-  DiscordViewModel.cs      Discord process gate + mute/deafen/speak VU + Discord volume
-  SideSessionViewModel.cs  parked chip state + local timeline clock + volume
-  PairLayoutPlanner.cs     sticky primary/side для ровно 2 playing
-Services/
-  MediaSessionService.cs   SMTC map, capture, transport, artwork decode
-  AppVolumeService.cs      per-app volume/peak + IsAppRunning (кэш имён процессов)
-  DiscordRpcService.cs     Discord IPC StreamKit auth + voice settings/speaking
-  LyricsService.cs         synced lyrics via lrclib.net (LRC)
-  TaskbarHostService.cs    child на Shell_TrayWnd + region/reveal
-  TaskbarAppearanceService.cs  tray sample → light/dark + accent
-  StartupService.cs        HKCU Run
-Controls/                  MarqueeText, PlayPauseIcon, TransportIcon
-Helpers/                   AppIconLoader, MediaKindHelper, MediaSourceFormatter, TextMeasure, RelayCommand
-Native/NativeMethods.cs    P/Invoke только для host + appearance
+App.xaml(.cs)              mutex + Composition/AppComposition bootstrap → MainWindow(VM)
+Composition/               manual DI root (gateways lifetime)
+Abstractions/               IMediaSessionGateway, IAppVolumeGateway, ILyricsGateway,
+                           IDiscordVoiceGateway, ITaskbarHost, ITaskbarAppearanceSource,
+                           IChipVolumePresenter, IChipPresenter, ILyricsCoordinator,
+                           IMediaOrchestrator, IWidgetStateSource,
+                           IContentAnimator, ITransitionRunner, Timeline/*
+Domain/                    Timeline pipeline, ChipVolumePresenter, LyricsCoordinator
+MainWindow.xaml(.cs)       content-морфы + IContentAnimator; shell wiring
+MainWindow.Motion.cs       ITransitionRunner → LayoutDirector
+Motion/                    layout engine + TransitionRunner wrapper
+ViewModels/                thin façades: MediaViewModel : IMediaOrchestrator,IChipPresenter
+                           SideSessionViewModel / DiscordViewModel : IChipPresenter
+Services/                  SMTC / WASAPI / Discord IPC / Lyrics / Host (implement gateways)
+Helpers/                   LiveTimeline, DeferredAppVolume, MediaKindHelper, …
 ```
 
 ### Потоки данных
 
-1. SMTC `Changed` / `TimelineChanged` → `MediaViewModel.RefreshAsync` (coalesce через `SemaphoreSlim`).
-2. Full capture = props+art параллельно; light = playback/timeline.
-3. `ApplyAll` на UI: filter parkable → playing set → `WidgetStatePlanner` (не более 2 chip).
-4. Локальные часы: primary `_uiTicker` 50ms; side `TickTimelineClock`; volume `_volumeTicker` 33ms.
-5. Layout-блоки: desired `WidgetState` → `TransitionCoordinator` → resolver/shared primitives → `LayoutDirector`/`MotionQueue`. Переходы последовательны; updates coalesce до последнего target.
+1. SMTC → `IMediaSessionGateway` → `MediaViewModel.RefreshAsync` (coalesce).
+2. Per chip: `IMediaTimelinePipeline.OnSample` / `OnUiTick` → TimeText/Progress (единые live/sparse пороги).
+3. Volume: `IChipVolumePresenter` ← `IAppVolumeGateway` + DeferredAppVolume (primary/side/discord).
+4. Lyrics: `ILyricsCoordinator` ← `ILyricsGateway`; VM только форвардит bindings/events.
+5. Layout: `WidgetStatePlanner` → `ITransitionRunner` → resolver → `LayoutDirector`. Content morphs через `IContentAnimator`.
 
 ## Целевое поведение UI
 
@@ -102,7 +93,9 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 - Ширины как в релизе **v0.2.0**: single=310, pause+play primary=282, play+play primary=250; lyrics+play = play+play.
 - Переходы режимов: PresentationState всегда enqueue в coordinator (не дропается); shell width форсится по `WidgetMode`; video-notice авто-закрытие через ~2.2s.
 - SoftResize parked chip мгновенный. Volume slider и collapse имени/времени синхронизированы.
-- Live/stream (браузер + twitch/kick/…): детект по title hints или растущему SMTC EndTime; у live-края TimeText=`live` + Progress=1; при отставании `-{lag}` и Progress=position/duration. VOD не трогаем.
+- Live/stream: общий `Domain/Timeline` pipeline (primary+side); wall-clock head; без snap-back на stale SMTC Position; у края `live`, иначе `-{lag}`.
+- Пауза ≥1 мин → chip скрывается до следующего Play (`_hiddenUntilPlay`); иначе блок не пропадает.
+- OOP швы: gateways + composition root; volume/lyrics/timeline/orchestrator/content/transition/chip interfaces.
 - play+play→pause+play: `SnapParkedChipAgainstDivider` сжимает host и Right-align к divider.
 - Prev/next: `PollTrackSkipAsync` fire-and-forget — нет cooldown от `RelayCommand._isRunning`.
 - Cold start / restart: SMTC `GetSessions` poll + WASAPI `IsActive`/peak → audible apps видны без pause/play.
@@ -145,7 +138,7 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 
 ## Следующие шаги
 
-1. Жёсткий OOP-рефакторинг: gateways → timeline pipeline → volume → lyrics → orchestrator → MainWindow split → IChipPresenter.
-2. Регрессия пары: play+play → pause → pause+play; снова play на left → play+play.
+1. Регрессия после OOP: live rewind lag, volume/Discord, lyrics, play+play demote.
+2. Вынести ApplyAll/demote из MediaViewModel в отдельный MediaSessionOrchestrator (сейчас façade).
 3. Вернуть структурные анимации блоков строго по матрице (сейчас полный snap).
 4. Перевести content-clocks swap/track-skip на общий `MotionClock`.

@@ -13,7 +13,7 @@ namespace SoundTaskbar.Services;
 /// <summary>
 /// Local Discord IPC (StreamKit-style) for self mute/deafen and speaking events.
 /// </summary>
-public sealed class DiscordRpcService : IDisposable
+public sealed class DiscordRpcService : Abstractions.IDiscordVoiceGateway
 {
 	public const string StreamKitClientId = "207646673902501888";
 	private const string TokenExchangeUrl = "https://streamkit.discord.com/overlay/token";

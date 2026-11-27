@@ -9,7 +9,7 @@ using Windows.UI.ViewManagement;
 
 namespace SoundTaskbar.Services;
 
-public sealed class TaskbarAppearanceService : IDisposable
+public sealed class TaskbarAppearanceService : Abstractions.ITaskbarAppearanceSource
 {
 	private readonly DispatcherTimer _timer;
 

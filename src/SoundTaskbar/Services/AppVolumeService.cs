@@ -8,7 +8,7 @@ using NAudio.CoreAudioApi.Interfaces;
 
 namespace SoundTaskbar.Services;
 
-public sealed class AppVolumeService : IDisposable
+public sealed class AppVolumeService : Abstractions.IAppVolumeGateway
 {
 	private sealed class SessionList : List<AudioSessionControl>, IDisposable
 	{

@@ -7,7 +7,7 @@ using SoundTaskbar.Native;
 
 namespace SoundTaskbar.Services;
 
-public sealed class TaskbarHostService : IDisposable
+public sealed class TaskbarHostService : Abstractions.ITaskbarHost
 {
     private readonly Window _window;
     private readonly DispatcherTimer _timer;

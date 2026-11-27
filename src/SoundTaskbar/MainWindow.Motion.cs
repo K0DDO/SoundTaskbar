@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using SoundTaskbar.Abstractions;
 using SoundTaskbar.Motion;
 using SoundTaskbar.ViewModels;
 
@@ -9,7 +10,7 @@ namespace SoundTaskbar;
 public partial class MainWindow : ILayoutSurface
 {
 	private LayoutDirector? _layout;
-	private TransitionCoordinator? _transitions;
+	private ITransitionRunner? _transitions;
 	private bool _transitionApplying;
 	private IChipSurface? _leftChipSurface;
 	private IChipSurface? _rightChipSurface;
@@ -29,8 +30,8 @@ public partial class MainWindow : ILayoutSurface
 		}
 	}
 
-	private TransitionCoordinator Transitions =>
-		_transitions ??= new TransitionCoordinator(WidgetState.Hidden, RunTransitionPlanAsync);
+	private ITransitionRunner Transitions =>
+		_transitions ??= new TransitionRunner(WidgetState.Hidden, RunTransitionPlanAsync);
 
 	private IChipSurface LeftChipSurface => _leftChipSurface ??= new SideChipSurface(this);
 	private IChipSurface RightChipSurface => _rightChipSurface ??= new PrimaryChipSurface(this);
@@ -61,7 +62,7 @@ public partial class MainWindow : ILayoutSurface
 		LyricsNextText.UpdateLayout();
 	}
 
-	void ILayoutSurface.StopLyricsCube() => StopLyricsCube(removeGhost: true);
+	void ILayoutSurface.StopLyricsCube() => ContentAnimator.StopLyricsCube(removeGhost: true);
 
 	void ILayoutSurface.CompleteParkedDismiss() => _viewModel.CompleteParkedDismiss();
 
@@ -465,7 +466,7 @@ public partial class MainWindow : ILayoutSurface
 		// Content cube runs after structural snap so PresentationState updates are not dropped.
 		if (swap != null)
 		{
-			await RunPrimarySwapAnimationAsync(swap);
+			await ContentAnimator.RunPrimarySwapAsync(swap);
 		}
 	}
 
