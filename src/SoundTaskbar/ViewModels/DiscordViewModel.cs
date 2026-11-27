@@ -32,6 +32,7 @@ public sealed class DiscordViewModel : INotifyPropertyChanged, IDisposable
 
 	private readonly DiscordRpcService _rpc = new();
 	private readonly AppVolumeService _volume;
+	private readonly DeferredAppVolume _volumeWrite;
 	private readonly DispatcherTimer _processTimer;
 	private readonly DispatcherTimer _volumeTicker;
 	private readonly DispatcherTimer _volumeHideTimer;
@@ -47,25 +48,31 @@ public sealed class DiscordViewModel : INotifyPropertyChanged, IDisposable
 	private bool _canControlVolume;
 	private bool _suppressVolumeWrite;
 	private long _volumeWriteTicks;
+	private string _discordVolumeAppId = "Discord.exe";
+	/// <summary>Ignore mid-flight VOICE_SETTINGS while a user mute/deafen click is in progress.</summary>
+	private int _voiceCommandDepth;
 
 	public DiscordViewModel(AppVolumeService volume)
 	{
 		_volume = volume;
+		_volumeWrite = new DeferredAppVolume(volume, TrySetDiscordVolume);
 		_showPreferred = LoadShowPreference();
-		ToggleMuteCommand = new RelayCommand(async _ => await _rpc.ToggleMuteAsync(), _ => IsVisible && _rpc.IsConnected);
-		ToggleDeafenCommand = new RelayCommand(async _ => await _rpc.ToggleDeafenAsync(), _ => IsVisible && _rpc.IsConnected);
+		// Keep buttons enabled whenever the strip is shown. Gating on IsConnected left
+		// mute/deafen permanently gray after a failed AUTHORIZE / expired token.
+		ToggleMuteCommand = new RelayCommand(async _ => await RunVoiceCommandAsync(muteToggle: true), _ => IsVisible);
+		ToggleDeafenCommand = new RelayCommand(async _ => await RunVoiceCommandAsync(muteToggle: false), _ => IsVisible);
 		ToggleVolumeCommand = new RelayCommand(_ =>
 		{
 			IsVolumeEditorOpen = !IsVolumeEditorOpen;
-		}, _ => IsVisible && CanControlVolume);
+		}, _ => IsVisible);
 		ToggleAppMuteCommand = new RelayCommand(_ =>
 		{
-			if (_volume.TryToggleMute("Discord.exe"))
+			if (TryToggleDiscordAppMute())
 			{
 				RefreshAppVolume(force: true);
 				BounceVolumeHideTimer();
 			}
-		}, _ => IsVisible && CanControlVolume);
+		}, _ => IsVisible);
 		_processTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
 		_processTimer.Tick += (_, _) => RefreshProcessRunning();
 		_volumeTicker = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
@@ -89,6 +96,23 @@ public sealed class DiscordViewModel : INotifyPropertyChanged, IDisposable
 
 	public bool IsVisible => _processRunning && _showPreferred;
 
+	public bool IsRpcConnected => _rpc.IsConnected;
+
+	public string RpcStatusText =>
+		_rpc.IsConnected
+			? "Discord RPC connected"
+			: string.IsNullOrWhiteSpace(_rpc.LastError)
+				? "Discord RPC: connecting… click mute to authorize"
+				: $"Discord RPC: {_rpc.LastError}";
+
+	private static readonly string[] DiscordVolumeAppIds =
+	{
+		"Discord.exe",
+		"DiscordPTB.exe",
+		"DiscordCanary.exe",
+		"DiscordDevelopment.exe",
+	};
+
 	public bool ShowDiscord
 	{
 		get => _showPreferred;
@@ -108,6 +132,85 @@ public sealed class DiscordViewModel : INotifyPropertyChanged, IDisposable
 			VisibilityChanged?.Invoke(this, EventArgs.Empty);
 			CommandManager.InvalidateRequerySuggested();
 		}
+	}
+
+	private async Task RunVoiceCommandAsync(bool muteToggle)
+	{
+		if (!_rpc.IsConnected)
+		{
+			_rpc.NudgeAuthorize();
+			OnPropertyChanged(nameof(RpcStatusText));
+			// Wait for Discord consent popup + token exchange (AUTHORIZE timeout is 3 min).
+			for (int i = 0; i < 720 && !_rpc.IsConnected && !_disposed; i++)
+			{
+				await Task.Delay(250).ConfigureAwait(true);
+				if (i % 4 == 0)
+				{
+					OnPropertyChanged(nameof(IsRpcConnected));
+					OnPropertyChanged(nameof(RpcStatusText));
+				}
+			}
+		}
+		OnPropertyChanged(nameof(IsRpcConnected));
+		OnPropertyChanged(nameof(RpcStatusText));
+		CommandManager.InvalidateRequerySuggested();
+		if (!_rpc.IsConnected)
+		{
+			return;
+		}
+
+		// Optimistic UI, then sync from RPC. No settle/debounce delays.
+		if (muteToggle)
+		{
+			if (IsDeafened)
+			{
+				IsDeafened = false;
+				IsMuted = false;
+			}
+			else
+			{
+				IsMuted = !IsMuted;
+			}
+		}
+		else if (IsDeafened)
+		{
+			IsDeafened = false;
+		}
+		else
+		{
+			IsDeafened = true;
+			IsMuted = true;
+		}
+
+		_voiceCommandDepth++;
+		try
+		{
+			if (muteToggle)
+			{
+				await _rpc.ToggleMuteAsync().ConfigureAwait(true);
+			}
+			else
+			{
+				await _rpc.ToggleDeafenAsync().ConfigureAwait(true);
+			}
+			ApplyVoiceChromeFromRpc();
+		}
+		finally
+		{
+			_voiceCommandDepth--;
+		}
+	}
+
+	private bool TryToggleDiscordAppMute()
+	{
+		foreach (string appId in DiscordVolumeAppIds)
+		{
+			if (_volume.TryToggleMute(appId))
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	public bool IsMuted
@@ -132,6 +235,7 @@ public sealed class DiscordViewModel : INotifyPropertyChanged, IDisposable
 			{
 				OnPropertyChanged(nameof(DeafenGlyph));
 				OnPropertyChanged(nameof(DeafenBrush));
+				OnPropertyChanged(nameof(MuteGlyph));
 				OnPropertyChanged(nameof(MuteColor));
 			}
 		}
@@ -166,14 +270,32 @@ public sealed class DiscordViewModel : INotifyPropertyChanged, IDisposable
 			OnPropertyChanged(nameof(IsEffectivelyMuted));
 			if (!_suppressVolumeWrite)
 			{
-				_volumeWriteTicks = Environment.TickCount64;
-				_volume.TrySetVolume("Discord.exe", v);
+				_volumeWrite.Queue(_discordVolumeAppId, v);
+				_volumeWriteTicks = _volumeWrite.LastWriteTicks;
 				if (IsVolumeEditorOpen)
 				{
 					BounceVolumeHideTimer();
 				}
 			}
 		}
+	}
+
+	private bool TrySetDiscordVolume(string? appId, float volume)
+	{
+		if (!string.IsNullOrWhiteSpace(appId) && _volume.TrySetVolume(appId, volume))
+		{
+			_discordVolumeAppId = appId;
+			return true;
+		}
+		foreach (string id in DiscordVolumeAppIds)
+		{
+			if (_volume.TrySetVolume(id, volume))
+			{
+				_discordVolumeAppId = id;
+				return true;
+			}
+		}
+		return false;
 	}
 
 	public bool IsVolumeEditorOpen
@@ -205,7 +327,7 @@ public sealed class DiscordViewModel : INotifyPropertyChanged, IDisposable
 
 	public bool IsEffectivelyMuted => _isAppMuted || DiscordAppVolume <= 0.001f;
 
-	public string MuteGlyph => IsMuted ? "\uE720" : "\uE1D6"; // MicOff / Microphone
+	public string MuteGlyph => (IsMuted || IsDeafened) ? "\uE720" : "\uE1D6"; // MicOff / Microphone
 	public string DeafenGlyph => "\uE7F6"; // Headphones
 	/// <summary>Same speaker glyphs as the primary (right) chip.</summary>
 	public string VolumeGlyph
@@ -264,11 +386,21 @@ public sealed class DiscordViewModel : INotifyPropertyChanged, IDisposable
 		}
 		dispatcher.InvokeAsync(() =>
 		{
-			IsMuted = _rpc.IsMuted;
-			IsDeafened = _rpc.IsDeafened;
-			IsSpeaking = _rpc.IsSpeaking;
+			if (_voiceCommandDepth == 0)
+			{
+				ApplyVoiceChromeFromRpc();
+			}
+			OnPropertyChanged(nameof(IsRpcConnected));
+			OnPropertyChanged(nameof(RpcStatusText));
 			CommandManager.InvalidateRequerySuggested();
 		});
+	}
+
+	private void ApplyVoiceChromeFromRpc()
+	{
+		IsMuted = _rpc.IsMuted;
+		IsDeafened = _rpc.IsDeafened;
+		IsSpeaking = _rpc.IsSpeaking;
 	}
 
 	private void RefreshProcessRunning()
@@ -292,10 +424,24 @@ public sealed class DiscordViewModel : INotifyPropertyChanged, IDisposable
 			CanControlVolume = false;
 			return;
 		}
+		if (!force && IsVolumeEditorOpen && Environment.TickCount64 - _volumeWriteTicks < 450)
+		{
+			return;
+		}
 
-		AppVolumeState state = _volume.GetState("Discord.exe");
+		AppVolumeState state = AppVolumeState.Missing;
+		string? matchedAppId = null;
+		foreach (string appId in DiscordVolumeAppIds)
+		{
+			state = _volume.GetState(appId);
+			if (state.Found)
+			{
+				matchedAppId = appId;
+				break;
+			}
+		}
 		CanControlVolume = state.Found;
-		if (!state.Found)
+		if (!state.Found || matchedAppId == null)
 		{
 			if (IsVolumeEditorOpen)
 			{
@@ -311,13 +457,23 @@ public sealed class DiscordViewModel : INotifyPropertyChanged, IDisposable
 			_suppressVolumeWrite = true;
 			try
 			{
-				DiscordAppVolume = state.Volume;
+				// Write back through DiscordAppVolume setter — retarget exe name.
+				float v = state.Volume;
+				if (Math.Abs(_discordAppVolume - v) >= 0.001f)
+				{
+					_discordAppVolume = v;
+					OnPropertyChanged(nameof(DiscordAppVolume));
+					OnPropertyChanged(nameof(VolumeGlyph));
+					OnPropertyChanged(nameof(AppMuteGlyph));
+					OnPropertyChanged(nameof(IsEffectivelyMuted));
+				}
 			}
 			finally
 			{
 				_suppressVolumeWrite = false;
 			}
 		}
+		_discordVolumeAppId = matchedAppId;
 		if (mutedChanged)
 		{
 			OnPropertyChanged(nameof(VolumeGlyph));
@@ -376,6 +532,7 @@ public sealed class DiscordViewModel : INotifyPropertyChanged, IDisposable
 		_processTimer.Stop();
 		_volumeTicker.Stop();
 		_volumeHideTimer.Stop();
+		_volumeWrite.Dispose();
 		_rpc.StateChanged -= OnRpcStateChanged;
 		_rpc.Dispose();
 	}

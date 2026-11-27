@@ -170,6 +170,10 @@ public partial class MainWindow : Window
 
 	private int _volumeChromeAnimId;
 
+	private int _volumeEditorAnimId;
+
+	private int _discordVolumeAnimId;
+
 	private bool _pausePlayVolumeChromeCollapsed;
 
 	private FrameworkElement? _swapChip;
@@ -490,8 +494,15 @@ public partial class MainWindow : Window
 
 	private double DiscordChrome => _viewModel.Discord.Chrome;
 
-	private double WithDiscordChrome(double mediaShell) =>
-		LayoutShellMath.ClampShell(mediaShell + DiscordChrome);
+	private double WithDiscordChrome(double mediaShell)
+	{
+		// Discord-only (no media): do not bump up to MinShell — keep just the Discord strip.
+		if (mediaShell < 1.0)
+		{
+			return Math.Max(0.0, DiscordChrome);
+		}
+		return LayoutShellMath.ClampShell(mediaShell + DiscordChrome);
+	}
 
 	private void PushTaskbarShellWidth(double mediaShell, bool flush = false)
 	{
@@ -506,10 +517,72 @@ public partial class MainWindow : Window
 		}
 	}
 
+	/// <summary>XAML DiscordDivider: Width 16.5 + Margin.Left 4.</summary>
+	private const double DiscordDividerChrome = 20.5;
+
+	private void SetMediaChromeVisible(bool visible)
+	{
+		Visibility v = visible ? Visibility.Visible : Visibility.Collapsed;
+		SingleHost.Visibility = v;
+		VuHost.Visibility = v;
+		VolumeHost.Visibility = v;
+		TransportHost.Visibility = v;
+		// Divider only separates Discord from media — hide when media is gone.
+		DiscordDivider.Visibility = v;
+	}
+
+	/// <summary>Keep Discord strip when preference+process are on but no SMTC sessions.</summary>
+	private void ApplyDiscordOnlyLayout()
+	{
+		CancelVideoNoticeDismiss();
+		_parkedOpen = false;
+		_parkedChipTarget = 0.0;
+		_playPlayOpen = false;
+		SealParkedReveal(0.0);
+		CloseLyricsRailVisual();
+		SnapLyricsRail(0.0);
+		SetMediaChromeVisible(false);
+		SnapDiscordVolumeChrome();
+		// Chrome includes divider; discord-only shell is buttons only.
+		double total = Math.Max(1.0, DiscordChrome - DiscordDividerChrome);
+		double left = Canvas.GetLeft(WidgetRoot);
+		double current = WidgetRoot.Width > 1.0 ? WidgetRoot.Width : total;
+		if (!double.IsNaN(left))
+		{
+			Canvas.SetLeft(WidgetRoot, left + current - total);
+		}
+		WidgetRoot.Width = Math.Max(1.0, total);
+		_viewModel.PublishWidgetWidth(0.0);
+		if (_taskbarHost != null)
+		{
+			_taskbarHost.DesiredWidgetWidthDip = total;
+			_taskbarHost.RevealFraction = 1.0;
+			_taskbarHost.FlushRegion();
+		}
+		_widgetShown = true;
+		_widgetShift.X = 0.0;
+	}
+
 	private void OnDiscordChromeChanged(object? sender, EventArgs e)
 	{
 		if (!_layoutReady || _lyricsSequenceBusy || LayoutMotionBusy || _transitionApplying)
 		{
+			return;
+		}
+		if (_viewModel.Discord.IsVisible)
+		{
+			SnapDiscordVolumeChrome();
+		}
+		if (!_viewModel.HasSession)
+		{
+			if (_viewModel.Discord.IsVisible)
+			{
+				ApplyDiscordOnlyLayout();
+			}
+			else
+			{
+				SnapBlockLayout(WidgetState.Hidden);
+			}
 			return;
 		}
 		double media = _viewModel.DesiredWidgetWidth > 1.0
@@ -544,28 +617,75 @@ public partial class MainWindow : Window
 
 	private void SnapDiscordMicColor()
 	{
+		Color current = _discordMicBrush.Color;
 		_discordMicBrush.BeginAnimation(SolidColorBrush.ColorProperty, null);
 		_discordMicBrush.Color = _viewModel.Discord.MuteColor;
+		_ = current;
 	}
 
 	private void AnimateDiscordMicColor()
 	{
 		Color target = _viewModel.Discord.MuteColor;
-		if (_discordMicBrush.Color == target)
+		// Freeze displayed (animated) color into the local value before clearing the
+		// clock — BeginAnimation(null) otherwise snaps to a stale base (white blink).
+		Color current = _discordMicBrush.Color;
+		_discordMicBrush.BeginAnimation(SolidColorBrush.ColorProperty, null);
+		_discordMicBrush.Color = current;
+		if (current == target)
 		{
 			return;
 		}
-		_discordMicBrush.BeginAnimation(SolidColorBrush.ColorProperty, null);
-		// Fast white ↔ green (and snap-feel red for mute/deafen).
-		TimeSpan duration = TimeSpan.FromMilliseconds(
-			target.R > 0xE0 && target.G < 0x60 ? 90.0 : 120.0);
+
+		bool targetDanger = target.R > 0xE0 && target.G < 0x60;
+		bool currentDanger = current.R > 0xE0 && current.G < 0x60;
+		// Red stays red / leave red without a fade-through-white animation.
+		if (targetDanger || currentDanger)
+		{
+			_discordMicBrush.Color = target;
+			return;
+		}
+
 		_discordMicBrush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation
 		{
+			From = current,
 			To = target,
-			Duration = duration,
+			Duration = TimeSpan.FromMilliseconds(120.0),
 			EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
-			FillBehavior = FillBehavior.HoldEnd
+			FillBehavior = FillBehavior.Stop
 		});
+		_discordMicBrush.Color = target;
+	}
+
+	private void SnapDiscordVolumeChrome()
+	{
+		_discordVolumeAnimId++;
+		// Layout snaps must never leave mic/deafen at width 0 / non-hittable. Close the
+		// volume steal if it was stuck open from a previous HoldEnd animation.
+		if (_viewModel.Discord.IsVolumeEditorOpen
+		    && (DiscordMicHost.Width < 1.0 || !DiscordMicHost.IsHitTestVisible))
+		{
+			_viewModel.Discord.IsVolumeEditorOpen = false;
+		}
+		bool open = _viewModel.Discord.IsVolumeEditorOpen;
+		DiscordMicHost.BeginAnimation(FrameworkElement.WidthProperty, null);
+		DiscordDeafenHost.BeginAnimation(FrameworkElement.WidthProperty, null);
+		DiscordVolumeHost.BeginAnimation(FrameworkElement.WidthProperty, null);
+		DiscordVolumeSlider.BeginAnimation(UIElement.OpacityProperty, null);
+		DiscordMicHost.Width = open ? 0.0 : DiscordViewModel.MicHostWidth;
+		DiscordDeafenHost.Width = open ? 0.0 : DiscordViewModel.DeafenHostWidth;
+		DiscordVolumeHost.Width = open ? DiscordViewModel.VolumeOpenWidth : DiscordViewModel.VolumeClosedWidth;
+		DiscordVolumeSlider.Opacity = open ? 1.0 : 0.0;
+		DiscordVolumeSlider.IsHitTestVisible = open;
+		DiscordMicHost.IsHitTestVisible = !open;
+		DiscordDeafenHost.IsHitTestVisible = !open;
+		DiscordMicButton.IsHitTestVisible = !open;
+		DiscordDeafenButton.IsHitTestVisible = !open;
+		DiscordVolumeButton.Width = DiscordViewModel.VolumeClosedWidth;
+		DiscordVolumeButton.Opacity = 1.0;
+		DiscordVolumeButton.IsHitTestVisible = true;
+		DiscordMicButton.IsEnabled = true;
+		DiscordDeafenButton.IsEnabled = true;
+		DiscordVolumeButton.IsEnabled = true;
 	}
 
 	private void AnimateDiscordVolumeEditor(bool open)
@@ -577,6 +697,7 @@ public partial class MainWindow : Window
 		{
 			EasingMode = open ? EasingMode.EaseOut : EasingMode.EaseIn
 		};
+		int animId = ++_discordVolumeAnimId;
 		DiscordMicHost.IsHitTestVisible = !open;
 		DiscordDeafenHost.IsHitTestVisible = !open;
 		DiscordMicButton.IsHitTestVisible = !open;
@@ -586,29 +707,19 @@ public partial class MainWindow : Window
 		DiscordVolumeButton.Opacity = 1.0;
 		DiscordVolumeButton.IsHitTestVisible = true;
 
-		AnimateDiscordHostWidth(
-			DiscordMicHost,
-			open ? 0.0 : DiscordViewModel.MicHostWidth,
-			open ? DiscordViewModel.MicHostWidth : 0.0,
-			duration,
-			ease);
-		AnimateDiscordHostWidth(
-			DiscordDeafenHost,
-			open ? 0.0 : DiscordViewModel.DeafenHostWidth,
-			open ? DiscordViewModel.DeafenHostWidth : 0.0,
-			duration,
-			ease);
-		AnimateDiscordHostWidth(
-			DiscordVolumeHost,
-			open ? DiscordViewModel.VolumeOpenWidth : DiscordViewModel.VolumeClosedWidth,
-			open ? DiscordViewModel.VolumeClosedWidth : DiscordViewModel.VolumeOpenWidth,
-			duration,
-			ease);
+		double micTo = open ? 0.0 : DiscordViewModel.MicHostWidth;
+		double deafTo = open ? 0.0 : DiscordViewModel.DeafenHostWidth;
+		double volTo = open ? DiscordViewModel.VolumeOpenWidth : DiscordViewModel.VolumeClosedWidth;
+		AnimateDiscordHostWidth(DiscordMicHost, micTo, open ? DiscordViewModel.MicHostWidth : 0.0, duration, ease, animId);
+		AnimateDiscordHostWidth(DiscordDeafenHost, deafTo, open ? DiscordViewModel.DeafenHostWidth : 0.0, duration, ease, animId);
+		AnimateDiscordHostWidth(DiscordVolumeHost, volTo, open ? DiscordViewModel.VolumeClosedWidth : DiscordViewModel.VolumeOpenWidth, duration, ease, animId);
 
+		double opacityFrom = open ? 0.0 : (DiscordVolumeSlider.Opacity > 0.05 ? DiscordVolumeSlider.Opacity : 1.0);
 		DiscordVolumeSlider.BeginAnimation(UIElement.OpacityProperty, null);
+		DiscordVolumeSlider.Opacity = opacityFrom;
 		DiscordVolumeSlider.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation
 		{
-			From = open ? 0.0 : (DiscordVolumeSlider.Opacity > 0.05 ? DiscordVolumeSlider.Opacity : 1.0),
+			From = opacityFrom,
 			To = open ? 1.0 : 0.0,
 			Duration = duration,
 			EasingFunction = ease,
@@ -616,23 +727,36 @@ public partial class MainWindow : Window
 		});
 	}
 
-	private static void AnimateDiscordHostWidth(
+	private void AnimateDiscordHostWidth(
 		FrameworkElement host,
 		double to,
 		double fallbackFrom,
 		Duration duration,
-		IEasingFunction ease)
+		IEasingFunction ease,
+		int animId)
 	{
+		// Capture before clearing HoldEnd so close/open doesn't jump to the XAML base.
 		double from = host.ActualWidth > 0.5 ? host.ActualWidth : fallbackFrom;
 		host.BeginAnimation(FrameworkElement.WidthProperty, null);
-		host.BeginAnimation(FrameworkElement.WidthProperty, new DoubleAnimation
+		host.Width = from;
+		DoubleAnimation anim = new DoubleAnimation
 		{
 			From = from,
 			To = to,
 			Duration = duration,
 			EasingFunction = ease,
 			FillBehavior = FillBehavior.HoldEnd
-		});
+		};
+		anim.Completed += (_, _) =>
+		{
+			if (animId != _discordVolumeAnimId)
+			{
+				return;
+			}
+			host.BeginAnimation(FrameworkElement.WidthProperty, null);
+			host.Width = to;
+		};
+		host.BeginAnimation(FrameworkElement.WidthProperty, anim);
 	}
 
 	/// <summary>
@@ -648,6 +772,7 @@ public partial class MainWindow : Window
 		SyncChipMetaWidths(animate: false);
 		PushChipMetaHostWidths();
 		// Clear any leftover expanded meta host width so measure is compact in pause+play.
+		// Use EffectiveMetaRailWidth so an open volume slider keeps its steal during remasure.
 		for (int i = 0; i < ParkedList.Items.Count; i++)
 		{
 			if (ParkedList.Items[i] is not SideSessionViewModel side)
@@ -658,7 +783,7 @@ public partial class MainWindow : Window
 			if (container != null && FindDescendantByName(container, "ChipMetaHost") is FrameworkElement metaHost)
 			{
 				metaHost.BeginAnimation(FrameworkElement.WidthProperty, null);
-				metaHost.Width = side.ShowExpandedMeta ? side.MeasuredMetaRailWidth : 0.0;
+				metaHost.Width = side.ShowExpandedMeta ? side.EffectiveMetaRailWidth : 0.0;
 			}
 		}
 		ParkedHost.Opacity = 1.0;
@@ -704,10 +829,14 @@ public partial class MainWindow : Window
 		bool open = _viewModel.IsVolumeEditorOpen;
 		bool collapseName = open || _viewModel.ShowPairAppIcon;
 
-		VolumeHost.BeginAnimation(FrameworkElement.WidthProperty, null);
-		VolumeHost.Width = open ? 74.0 : 16.0;
-		VolumeSlider.BeginAnimation(UIElement.OpacityProperty, null);
-		VolumeSlider.Opacity = open ? 1.0 : 0.0;
+		// Don't kill an in-flight open/close morph (layout snaps used to zero the slider).
+		if (_volumeEditorAnimId == 0)
+		{
+			VolumeHost.BeginAnimation(FrameworkElement.WidthProperty, null);
+			VolumeHost.Width = open ? 74.0 : 16.0;
+			VolumeSlider.BeginAnimation(UIElement.OpacityProperty, null);
+			VolumeSlider.Opacity = open ? 1.0 : 0.0;
+		}
 		VolumeSlider.IsHitTestVisible = open;
 		VolumeButton.BeginAnimation(FrameworkElement.WidthProperty, null);
 		VolumeButton.Width = 16.0;
@@ -786,7 +915,8 @@ public partial class MainWindow : Window
 		}
 		if (e.PropertyName == "ShowPairAppIcon")
 		{
-			if (!_lyricsSequenceBusy)
+			// Structural commit owns pair chrome; don't animate mid-transition (demote flash).
+			if (!_lyricsSequenceBusy && !_transitionApplying && !LayoutMotionBusy)
 			{
 				SyncParkedListAlignment(_viewModel.ShowPairAppIcon || _viewModel.IsPlayPlay);
 				if (_viewModel.IsVolumeEditorOpen)
@@ -803,7 +933,9 @@ public partial class MainWindow : Window
 		}
 		if (e.PropertyName == "IsPlayPlay")
 		{
-			if (!_lyricsSequenceBusy)
+			// Demote CommitDemoteLayout flips IsPlayPlay before SnapBlockLayout — skip the
+			// intermediate Right-align-while-still-expanded frame.
+			if (!_lyricsSequenceBusy && !_transitionApplying && !LayoutMotionBusy)
 			{
 				SyncParkedListAlignment(_viewModel.IsPlayPlay);
 				SnapPausePlayVolumeChrome(collapsed: false);
@@ -1336,7 +1468,9 @@ public partial class MainWindow : Window
 			}
 		}
 		ApplyChipMarqueeScrims();
-		if (_layoutReady)
+		// Demote CommitDemoteLayout mutates SideSessions; a mid-commit StateChanged here
+		// coalesced into Single/pause+pause before the demote snap finished.
+		if (_layoutReady && !_transitionApplying && !LayoutMotionBusy)
 		{
 			_ = RequestPresentationStateAsync();
 		}
@@ -1443,7 +1577,7 @@ public partial class MainWindow : Window
 				if (val != null && FindDescendantByName(val, "ChipMetaHost") is FrameworkElement frameworkElement)
 				{
 					frameworkElement.BeginAnimation(FrameworkElement.WidthProperty, null);
-					frameworkElement.Width = targetMetaRailWidth;
+					frameworkElement.Width = sideSessionViewModel.EffectiveMetaRailWidth;
 				}
 			}
 		}
@@ -1468,7 +1602,7 @@ public partial class MainWindow : Window
 	private void SoftResizeParkedChip()
 	{
 		if (_transitionApplying || LayoutMotionBusy || _playPlayOpen || !_parkedOpen
-			|| _viewModel.SideSessions.Any((SideSessionViewModel s) => s.IsVolumeEditorOpen && !s.ShowExpandedMeta))
+			|| _viewModel.SideSessions.Any((SideSessionViewModel s) => s.IsVolumeEditorOpen))
 		{
 			return;
 		}
@@ -1505,6 +1639,8 @@ public partial class MainWindow : Window
 				if (FindDescendantByName(val, "ChipMetaHost") is FrameworkElement frameworkElement)
 				{
 					double effectiveMetaRailWidth = side.EffectiveMetaRailWidth;
+					double fullMeta = Math.Max(side.MetaRailWidth, side.MeasuredMetaRailWidth);
+					double stolenMeta = Math.Max(13.0, fullMeta - 50.0);
 					double num;
 					if (frameworkElement.ActualWidth > 0.5)
 					{
@@ -1516,7 +1652,8 @@ public partial class MainWindow : Window
 					}
 					else
 					{
-						num = (isVolumeEditorOpen ? (effectiveMetaRailWidth + 50.0) : effectiveMetaRailWidth);
+						// Opening: start from full meta; closing: start from stolen meta.
+						num = isVolumeEditorOpen ? fullMeta : stolenMeta;
 					}
 					ApplyChipVolumeOpen(val, isVolumeEditorOpen, animate: true, timeSpan, cubicEase);
 					AnimateChipCollapseHost(val, "ChipTimeTextHost", "ChipTimeText", isVolumeEditorOpen, timeSpan, cubicEase);
@@ -1557,9 +1694,12 @@ public partial class MainWindow : Window
 			frameworkElement2.Opacity = 1.0;
 			frameworkElement2.IsHitTestVisible = true;
 		}
+		double from = frameworkElement.ActualWidth > 0.5
+			? frameworkElement.ActualWidth
+			: (open ? 14.0 : 64.0);
+		frameworkElement.BeginAnimation(FrameworkElement.WidthProperty, null);
 		if (!animate)
 		{
-			frameworkElement.BeginAnimation(FrameworkElement.WidthProperty, null);
 			frameworkElement.Width = num;
 			if (FindDescendantByName(container, "ChipVolumeSlider") is FrameworkElement frameworkElement3)
 			{
@@ -1569,8 +1709,10 @@ public partial class MainWindow : Window
 			}
 			return;
 		}
+		frameworkElement.Width = from;
 		frameworkElement.BeginAnimation(FrameworkElement.WidthProperty, new DoubleAnimation
 		{
+			From = from,
 			To = num,
 			Duration = duration2,
 			EasingFunction = easingFunction,
@@ -1578,6 +1720,7 @@ public partial class MainWindow : Window
 		});
 		if (FindDescendantByName(container, "ChipVolumeSlider") is FrameworkElement frameworkElement4)
 		{
+			frameworkElement4.BeginAnimation(UIElement.OpacityProperty, null);
 			frameworkElement4.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation
 			{
 				To = num2,
@@ -1926,19 +2069,45 @@ public partial class MainWindow : Window
 		{
 			EasingMode = (open ? EasingMode.EaseOut : EasingMode.EaseIn)
 		};
+		int animId = ++_volumeEditorAnimId;
+		// Capture BEFORE clearing HoldEnd — otherwise Width snaps back to the XAML
+		// base (16) and close animates 16→16 (slider just vanishes).
+		double widthFrom = VolumeHost.ActualWidth > 0.5
+			? VolumeHost.ActualWidth
+			: (open ? 16.0 : 74.0);
+		double opacityFrom = open
+			? 0.0
+			: (VolumeSlider.Opacity > 0.05 ? VolumeSlider.Opacity : 1.0);
+		double widthTo = open ? 74.0 : 16.0;
 		VolumeHost.BeginAnimation(FrameworkElement.WidthProperty, null);
-		VolumeHost.BeginAnimation(FrameworkElement.WidthProperty, new DoubleAnimation
+		VolumeHost.Width = widthFrom;
+		DoubleAnimation widthAnim = new DoubleAnimation
 		{
-			From = ((VolumeHost.ActualWidth > 0.5) ? VolumeHost.ActualWidth : (open ? 16.0 : 74.0)),
-			To = (open ? 74.0 : 16.0),
+			From = widthFrom,
+			To = widthTo,
 			Duration = timeSpan,
 			EasingFunction = cubicEase,
 			FillBehavior = FillBehavior.HoldEnd
-		});
+		};
+		widthAnim.Completed += (_, _) =>
+		{
+			if (animId != _volumeEditorAnimId)
+			{
+				return;
+			}
+			VolumeHost.BeginAnimation(FrameworkElement.WidthProperty, null);
+			VolumeHost.Width = widthTo;
+			VolumeSlider.BeginAnimation(UIElement.OpacityProperty, null);
+			VolumeSlider.Opacity = open ? 1.0 : 0.0;
+			_volumeEditorAnimId = 0;
+		};
+		VolumeHost.BeginAnimation(FrameworkElement.WidthProperty, widthAnim);
 		VolumeSlider.BeginAnimation(UIElement.OpacityProperty, null);
+		VolumeSlider.Opacity = opacityFrom;
 		VolumeSlider.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation
 		{
-			To = (open ? 1 : 0),
+			From = opacityFrom,
+			To = (open ? 1.0 : 0.0),
 			Duration = timeSpan,
 			EasingFunction = cubicEase,
 			FillBehavior = FillBehavior.HoldEnd
@@ -2301,15 +2470,17 @@ public partial class MainWindow : Window
 		{
 			return;
 		}
+		// Commit roles immediately so a coalesced StateChanged cannot leave Hold content
+		// (playing on left, paused sticky primary on right) stuck for the next refresh cycle.
+		_viewModel.CommitDemoteLayout();
+		_playPlayOpen = false;
 		if (!_layoutReady || !_widgetShown || WidgetRoot.ActualWidth < 1.0)
 		{
-			_viewModel.CommitDemoteLayout();
-			_playPlayOpen = false;
+			_viewModel.EndDemoteCommitNotify();
+			SettleColdStartLayout();
+			return;
 		}
-		else
-		{
-			_ = RequestTransitionStateAsync(target, TransitionIntent.Demote);
-		}
+		_ = RequestTransitionStateAsync(target, TransitionIntent.Demote);
 	}
 
 	private void StopTransientLayoutClocks()

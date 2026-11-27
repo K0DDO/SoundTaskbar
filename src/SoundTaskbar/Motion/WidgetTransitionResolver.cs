@@ -10,6 +10,12 @@ public static class WidgetTransitionResolver
 		WidgetState to = request.Target;
 		if (!request.Animate)
 		{
+			// Same geometry: skip snap. Spurious PresentationState notifies (session churn)
+			// were resettling lyrics rail / parked volume steal and looking like lag.
+			if (from == to && request.Intent == TransitionIntent.StateChanged)
+			{
+				return Plan(from, to, request.Intent);
+			}
 			// Keep Intent — LyricsTrackRefresh still must commit deferred text after snap.
 			return Plan(from, to, request.Intent, TransitionPrimitive.SnapState);
 		}

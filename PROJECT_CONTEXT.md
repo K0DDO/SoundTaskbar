@@ -102,12 +102,14 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 - Ширины как в релизе **v0.2.0**: single=310, pause+play primary=282, play+play primary=250; lyrics+play = play+play.
 - Переходы режимов: PresentationState всегда enqueue в coordinator (не дропается); shell width форсится по `WidgetMode`; video-notice авто-закрытие через ~2.2s.
 - SoftResize parked chip мгновенный. Volume slider и collapse имени/времени синхронизированы.
+- Live/stream (браузер + twitch/kick/…): детект по title hints или растущему SMTC EndTime; у live-края TimeText=`live` + Progress=1; при отставании `-{lag}` и Progress=position/duration. VOD не трогаем.
 - play+play→pause+play: `SnapParkedChipAgainstDivider` сжимает host и Right-align к divider.
 - Prev/next: `PollTrackSkipAsync` fire-and-forget — нет cooldown от `RelayCommand._isRunning`.
 - Cold start / restart: SMTC `GetSessions` poll + WASAPI `IsActive`/peak → audible apps видны без pause/play.
 - Lyrics fetch/display restored to working `29499da` behavior (lrclib get/search + plain fallback, 80ms line lead); LRU cache + nav prefetch kept on top.
 - Lyrics cache: never downgrade good entry; recover empty from cache; skip-history neighbour only.
-- Discord strip (когда процесс Discord запущен): справа от media через divider; mute mic / deafen / speak VU / Discord.exe volume; shell += `DiscordViewModel.Chrome` (~108, +50 при volume open), media сдвигается влево. RPC = StreamKit client `207646673902501888` + overlay token; первый запуск может запросить consent в Discord.
+- Discord strip (когда процесс Discord запущен + галка «Отображать Discord»): справа от media через divider; mute mic / deafen / speak VU / Discord volume (exe + PTB/Canary); shell += `DiscordViewModel.Chrome`. Без медиа-сессий strip остаётся один (`ApplyDiscordOnlyLayout`, media chrome Collapsed). RPC = StreamKit client `207646673902501888` + overlay token. AUTHORIZE: `prompt=none` ловит ERROR и падает в consent (раньше throw обрывал popup). Мёртвый token сбрасывается после fail streak / NudgeAuthorize. Write frames сериализованы (`_writeLock`). Лог: `%LocalAppData%\SoundTaskbar\discord_rpc.log`.
+- play+play→pause+play demote: hold freeze `IsPlaying` + suppress PresentationState; commit ролей в `OnPlayPlayDemoting`; Demote pending не перекрывается StateChanged до settle; `SnapBlockLayout(Single)` всегда прячет parked (не pair); `ApplyPrimary` notifies PresentationState после `IsPlaying`.
 
 ### Perf (сделано в аудите)
 
@@ -126,7 +128,7 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 
 - Demote delay / commit / `HoldPlayPlayDuringDemoteDelay`
 - Empty-session grace + tick kick
-- Seek guard / no-rewind `SyncTimeline` (Spotify stale Position)
+- Seek guard / no-rewind `SyncTimeline` (Spotify stale Position); Telegram sparse SMTC: extrapolate via `LastUpdatedTime`, ignore rewind-to-stale, MaxSeekTime duration fallback
 - Track-skip arm + empty-title wait + known-music override
 - `RetargetSessionKey` + transport lock (PlayPause переживает swap)
 - Force sticky keys для divider swap
@@ -143,7 +145,7 @@ Native/NativeMethods.cs    P/Invoke только для host + appearance
 
 ## Следующие шаги
 
-1. Проверить Discord strip: consent RPC, mute/deafen в voice channel, VU при говорении, volume Discord.exe.
-2. Вернуть структурные анимации блоков строго по матрице (сейчас полный snap).
-3. Перевести content-clocks swap/track-skip на общий `MotionClock`.
-4. Diff-based SMTC `RebuildSessions`; artwork content-hash; seek по клику.
+1. Жёсткий OOP-рефакторинг: gateways → timeline pipeline → volume → lyrics → orchestrator → MainWindow split → IChipPresenter.
+2. Регрессия пары: play+play → pause → pause+play; снова play на left → play+play.
+3. Вернуть структурные анимации блоков строго по матрице (сейчас полный snap).
+4. Перевести content-clocks swap/track-skip на общий `MotionClock`.

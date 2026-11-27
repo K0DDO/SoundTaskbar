@@ -36,9 +36,17 @@ public sealed class AppVolumeService : IDisposable
 
 	private const int SessionRefreshMs = 400;
 
+	private const int PidNameCacheMs = 2500;
+
+	private const int SessionPidCacheMs = 2000;
+
 	private readonly object _gate = new object();
 
 	private readonly ConcurrentDictionary<string, string[]> _tokenCache = new ConcurrentDictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+
+	private readonly Dictionary<uint, (string Name, long Ticks)> _pidNameCache = new();
+
+	private readonly Dictionary<string, (int[] Pids, long Ticks)> _sessionPidCache = new(StringComparer.OrdinalIgnoreCase);
 
 	private MMDeviceEnumerator? _enumerator;
 
@@ -110,12 +118,19 @@ public sealed class AppVolumeService : IDisposable
 		volume = Math.Clamp(volume, 0f, 1f);
 		lock (_gate)
 		{
-			EnsureDevice(forceRefresh: true);
+			// Never RefreshSessions on the hot slider path — that stalls the UI thread.
+			EnsureDevice(forceRefresh: false);
+			if (TrySetVolumeByCachedPids(appId, volume))
+			{
+				return true;
+			}
 			using SessionList sessionList = FindMatchingSessions(appId);
 			if (sessionList.Count == 0)
 			{
+				_sessionPidCache.Remove(appId);
 				return false;
 			}
+			CacheSessionPids(appId, sessionList);
 			foreach (AudioSessionControl item in sessionList)
 			{
 				item.SimpleAudioVolume.Volume = volume;
@@ -136,12 +151,14 @@ public sealed class AppVolumeService : IDisposable
 		}
 		lock (_gate)
 		{
-			EnsureDevice(forceRefresh: true);
+			EnsureDevice(forceRefresh: false);
 			using SessionList sessionList = FindMatchingSessions(appId);
 			if (sessionList.Count == 0)
 			{
+				_sessionPidCache.Remove(appId);
 				return false;
 			}
+			CacheSessionPids(appId, sessionList);
 			bool mute = !sessionList[0].SimpleAudioVolume.Mute;
 			foreach (AudioSessionControl item in sessionList)
 			{
@@ -340,20 +357,100 @@ public sealed class AppVolumeService : IDisposable
 		}
 	}
 
-	private static bool TryDescribe(uint pid, AudioSessionControl session, out string processName, out string displayName)
+	private bool TrySetVolumeByCachedPids(string appId, float volume)
+	{
+		if (!_sessionPidCache.TryGetValue(appId, out (int[] Pids, long Ticks) entry)
+		    || Environment.TickCount64 - entry.Ticks >= SessionPidCacheMs
+		    || entry.Pids.Length == 0
+		    || _device == null)
+		{
+			return false;
+		}
+
+		HashSet<int> want = new(entry.Pids);
+		SessionCollection sessions = _device.AudioSessionManager.Sessions;
+		bool any = false;
+		for (int i = 0; i < sessions.Count; i++)
+		{
+			AudioSessionControl session = sessions[i];
+			try
+			{
+				int pid = (int)session.GetProcessID;
+				if (!want.Contains(pid))
+				{
+					session.Dispose();
+					continue;
+				}
+				session.SimpleAudioVolume.Volume = volume;
+				if (volume > 0.001f && session.SimpleAudioVolume.Mute)
+				{
+					session.SimpleAudioVolume.Mute = false;
+				}
+				any = true;
+				session.Dispose();
+			}
+			catch
+			{
+				try
+				{
+					session.Dispose();
+				}
+				catch
+				{
+				}
+			}
+		}
+		if (!any)
+		{
+			_sessionPidCache.Remove(appId);
+		}
+		return any;
+	}
+
+	private void CacheSessionPids(string appId, SessionList sessions)
+	{
+		int[] pids = new int[sessions.Count];
+		for (int i = 0; i < sessions.Count; i++)
+		{
+			try
+			{
+				pids[i] = (int)sessions[i].GetProcessID;
+			}
+			catch
+			{
+				pids[i] = 0;
+			}
+		}
+		_sessionPidCache[appId] = (pids, Environment.TickCount64);
+	}
+
+	private bool TryDescribe(uint pid, AudioSessionControl session, out string processName, out string displayName)
 	{
 		processName = string.Empty;
 		displayName = session.DisplayName ?? string.Empty;
+		long now = Environment.TickCount64;
+		if (_pidNameCache.TryGetValue(pid, out (string Name, long Ticks) cached)
+		    && now - cached.Ticks < PidNameCacheMs
+		    && !string.IsNullOrWhiteSpace(cached.Name))
+		{
+			processName = cached.Name;
+			return true;
+		}
 		try
 		{
 			using Process process = Process.GetProcessById((int)pid);
 			processName = process.ProcessName ?? string.Empty;
-			return !string.IsNullOrWhiteSpace(processName);
+			if (!string.IsNullOrWhiteSpace(processName))
+			{
+				_pidNameCache[pid] = (processName, now);
+				return true;
+			}
 		}
 		catch
 		{
-			return !string.IsNullOrWhiteSpace(displayName);
+			_pidNameCache.Remove(pid);
 		}
+		return !string.IsNullOrWhiteSpace(displayName);
 	}
 
 	private string[] GetTokens(string appId)

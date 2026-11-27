@@ -19,6 +19,8 @@ public sealed class SideSessionViewModel : INotifyPropertyChanged
 
 	private readonly AppVolumeService _volume;
 
+	private readonly DeferredAppVolume _volumeWrite;
+
 	private readonly Action _onVolumeEditorOpened;
 
 	private readonly Action? _onChipLayoutChanged;
@@ -88,6 +90,26 @@ public sealed class SideSessionViewModel : INotifyPropertyChanged
 	private long _anchorTickMs;
 
 	private string _lastPublishedSecond = string.Empty;
+
+	private string? _liveSessionKey;
+
+	private TimeSpan _liveSeenMinDuration;
+
+	private TimeSpan _liveSeenMaxDuration;
+
+	private TimeSpan _liveSeenMaxEnd;
+
+	private TimeSpan _liveSeenMaxSeek;
+
+	private TimeSpan _liveHead;
+
+	private DateTimeOffset _liveHeadSampledAt;
+
+	private TimeSpan _lastLiveSmtcPosition;
+
+	private int _liveNearHeadHits;
+
+	private bool _liveTimelineActive;
 
 	public const double ChipVolumeOpenExtra = 50.0;
 
@@ -357,9 +379,10 @@ public sealed class SideSessionViewModel : INotifyPropertyChanged
 			float num = Math.Clamp(value, 0f, 1f);
 			if (!(Math.Abs(_volumeLevel - num) < 0.0005f))
 			{
-				if (!_suppressVolumeWrite && CanControlVolume && !string.IsNullOrWhiteSpace(AppId) && _volume.TrySetVolume(AppId, num))
+				if (!_suppressVolumeWrite && CanControlVolume && !string.IsNullOrWhiteSpace(AppId))
 				{
-					_volumeWriteTicks = Environment.TickCount64;
+					_volumeWrite.Queue(AppId, num);
+					_volumeWriteTicks = _volumeWrite.LastWriteTicks;
 				}
 				_volumeLevel = num;
 				if (_volumeLevel > 0.001f)
@@ -512,6 +535,7 @@ public sealed class SideSessionViewModel : INotifyPropertyChanged
 		SideSessionViewModel sideSessionViewModel = this;
 		SessionKey = sessionKey;
 		_volume = volume;
+		_volumeWrite = new DeferredAppVolume(volume);
 		_onVolumeEditorOpened = onVolumeEditorOpened;
 		_onChipLayoutChanged = onChipLayoutChanged;
 		ToggleCommand = new RelayCommand(async (object? _) =>
@@ -554,23 +578,82 @@ public sealed class SideSessionViewModel : INotifyPropertyChanged
 		}
 	}
 
-	public void ApplyTimeline(TimeSpan position, TimeSpan duration)
+	public void ApplyTimeline(TimeSpan position, TimeSpan duration, TimeSpan timelineEnd = default, TimeSpan timelineMaxSeek = default)
 	{
 		TimeSpan timeSpan = ((duration < TimeSpan.Zero) ? TimeSpan.Zero : duration);
 		TimeSpan timeSpan2 = ((position < TimeSpan.Zero) ? TimeSpan.Zero : position);
-		if (timeSpan > TimeSpan.Zero && timeSpan2 > timeSpan)
+		if (!_liveTimelineActive && timeSpan > TimeSpan.Zero && timeSpan2 > timeSpan)
 		{
 			timeSpan2 = timeSpan;
 		}
-		_durationSpan = timeSpan;
+		UpdateLiveTimelineState(SessionKey, AppId, Title, Artist, timeSpan, timeSpan2, timelineEnd, timelineMaxSeek, IsPlaying, IsVideo, _canSeek);
+		if (timeSpan > TimeSpan.Zero)
+		{
+			_durationSpan = timeSpan;
+			DurationText = FormatTime(timeSpan);
+		}
+		// Live / sparse: keep a local clock; don't snap back to a frozen SMTC Position.
+		if (IsPlaying && (_liveTimelineActive || MediaKindHelper.UsesSparseSmtcTimeline(AppId)))
+		{
+			double elapsed = (double)(Environment.TickCount64 - _anchorTickMs) / 1000.0;
+			if (elapsed < 0.0)
+			{
+				elapsed = 0.0;
+			}
+			TimeSpan estimated = _anchorPosition + TimeSpan.FromSeconds(elapsed);
+			if (!_liveTimelineActive && estimated > _durationSpan && _durationSpan > TimeSpan.Zero)
+			{
+				estimated = _durationSpan;
+			}
+			double lag = (timeSpan2 - estimated).TotalSeconds;
+			if (_liveTimelineActive)
+			{
+				TimeSpan previousReport = _lastLiveSmtcPosition;
+				_lastLiveSmtcPosition = timeSpan2;
+				bool smtcRewound = previousReport > TimeSpan.Zero
+				                   && (previousReport - timeSpan2).TotalSeconds >= 2.0;
+				if (lag >= 1.25 || smtcRewound)
+				{
+					_anchorPosition = timeSpan2;
+					_anchorTickMs = Environment.TickCount64;
+					PublishTime(timeSpan2);
+					return;
+				}
+				PublishTime(estimated);
+				return;
+			}
+			if (lag < -1.0 && estimated > TimeSpan.FromSeconds(0.5))
+			{
+				PublishTime(estimated);
+				return;
+			}
+			if (lag > 1.0)
+			{
+				_anchorPosition = timeSpan2;
+				_anchorTickMs = Environment.TickCount64;
+				PublishTime(timeSpan2);
+				return;
+			}
+			PublishTime(estimated);
+			return;
+		}
+		_durationSpan = timeSpan > TimeSpan.Zero ? timeSpan : _durationSpan;
 		_anchorPosition = timeSpan2;
 		_anchorTickMs = Environment.TickCount64;
-		DurationText = FormatTime(timeSpan);
+		DurationText = FormatTime(_durationSpan);
 		PublishTime(timeSpan2);
 	}
 
 	public void TickTimelineClock()
 	{
+		if (_liveTimelineActive)
+		{
+			double elapsed = IsPlaying
+				? Math.Max(0.0, (double)(Environment.TickCount64 - _anchorTickMs) / 1000.0)
+				: 0.0;
+			PublishTime(_anchorPosition + TimeSpan.FromSeconds(elapsed));
+			return;
+		}
 		if (IsPlaying && !(_durationSpan <= TimeSpan.Zero))
 		{
 			double num = (double)(Environment.TickCount64 - _anchorTickMs) / 1000.0;
@@ -589,17 +672,177 @@ public sealed class SideSessionViewModel : INotifyPropertyChanged
 
 	private void PublishTime(TimeSpan position)
 	{
-		string text = FormatTime(position) + " / " + FormatTime(_durationSpan);
-		string text2 = FormatTime(position);
+		string text;
+		double num;
+		string text2;
+		if (_liveTimelineActive)
+		{
+			TimeSpan head = GetExtrapolatedLiveHead();
+			(text, num) = LiveTimeline.Format(position, _durationSpan, head);
+			text2 = text;
+		}
+		else
+		{
+			text = FormatTime(position) + " / " + FormatTime(_durationSpan);
+			text2 = FormatTime(position);
+			num = ((_durationSpan.TotalSeconds <= 0.0) ? 0.0 : Math.Clamp(position.TotalSeconds / _durationSpan.TotalSeconds, 0.0, 1.0));
+		}
 		if (text2 != _lastPublishedSecond || text != TimeText)
 		{
 			_lastPublishedSecond = text2;
 			TimeText = text;
 		}
-		double num = ((_durationSpan.TotalSeconds <= 0.0) ? 0.0 : Math.Clamp(position.TotalSeconds / _durationSpan.TotalSeconds, 0.0, 1.0));
 		if (!(Math.Abs(num - Progress) < 0.0025))
 		{
 			Progress = num;
+		}
+	}
+
+	private void UpdateLiveTimelineState(
+		string sessionKey,
+		string appId,
+		string title,
+		string artist,
+		TimeSpan duration,
+		TimeSpan position,
+		TimeSpan timelineEnd,
+		TimeSpan timelineMaxSeek,
+		bool playing,
+		bool isVideo,
+		bool canSeek)
+	{
+		if (!MediaKindHelper.IsLiveCapableSource(appId)
+		    || MediaKindHelper.LooksLikeMusicWebSession(appId, title, artist))
+		{
+			_liveSessionKey = null;
+			_liveSeenMinDuration = TimeSpan.Zero;
+			_liveSeenMaxDuration = TimeSpan.Zero;
+			_liveSeenMaxEnd = TimeSpan.Zero;
+			_liveSeenMaxSeek = TimeSpan.Zero;
+			_liveHead = TimeSpan.Zero;
+			_liveHeadSampledAt = default;
+			_lastLiveSmtcPosition = TimeSpan.Zero;
+			_liveNearHeadHits = 0;
+			_liveTimelineActive = false;
+			return;
+		}
+
+		if (!string.Equals(sessionKey, _liveSessionKey, StringComparison.OrdinalIgnoreCase))
+		{
+			_liveSessionKey = sessionKey;
+			_liveSeenMinDuration = duration;
+			_liveSeenMaxDuration = duration;
+			_liveSeenMaxEnd = timelineEnd;
+			_liveSeenMaxSeek = timelineMaxSeek;
+			_liveHead = LiveTimeline.MaxHead(duration, timelineEnd, timelineMaxSeek);
+			_liveHeadSampledAt = DateTimeOffset.UtcNow;
+			_liveNearHeadHits = 0;
+			_liveTimelineActive = MediaKindHelper.LooksLikeLiveBroadcast(appId, title, artist);
+		}
+
+		if (MediaKindHelper.LooksLikeLiveBroadcast(appId, title, artist))
+		{
+			_liveTimelineActive = true;
+		}
+
+		if (playing && isVideo && canSeek && duration <= TimeSpan.Zero)
+		{
+			_liveTimelineActive = true;
+		}
+
+		if (duration > TimeSpan.Zero)
+		{
+			if (_liveSeenMinDuration <= TimeSpan.Zero || duration < _liveSeenMinDuration)
+			{
+				_liveSeenMinDuration = duration;
+			}
+			if (duration > _liveSeenMaxDuration)
+			{
+				_liveSeenMaxDuration = duration;
+			}
+			if (_liveSeenMaxDuration - _liveSeenMinDuration >= TimeSpan.FromSeconds(2.0))
+			{
+				_liveTimelineActive = true;
+			}
+		}
+
+		if (timelineEnd > _liveSeenMaxEnd + TimeSpan.FromSeconds(1.5))
+		{
+			_liveTimelineActive = true;
+		}
+		if (timelineEnd > _liveSeenMaxEnd)
+		{
+			_liveSeenMaxEnd = timelineEnd;
+		}
+		if (timelineMaxSeek > _liveSeenMaxSeek + TimeSpan.FromSeconds(1.5))
+		{
+			_liveTimelineActive = true;
+		}
+		if (timelineMaxSeek > _liveSeenMaxSeek)
+		{
+			_liveSeenMaxSeek = timelineMaxSeek;
+		}
+		NoteLiveHead(LiveTimeline.MaxHead(duration, timelineEnd, timelineMaxSeek));
+
+		TimeSpan head = GetExtrapolatedLiveHead();
+		if (head <= TimeSpan.Zero)
+		{
+			head = duration;
+		}
+		if (playing && isVideo && canSeek && head > TimeSpan.FromSeconds(20.0)
+		    && head - position <= TimeSpan.FromSeconds(6.0))
+		{
+			_liveNearHeadHits++;
+			if (_liveNearHeadHits >= 2)
+			{
+				_liveTimelineActive = true;
+			}
+		}
+		else if (!playing || (head > TimeSpan.Zero && head - position > TimeSpan.FromSeconds(12.0)))
+		{
+			_liveNearHeadHits = 0;
+		}
+	}
+
+	private TimeSpan GetExtrapolatedLiveHead()
+	{
+		TimeSpan head = LiveTimeline.MaxHead(_liveHead, _durationSpan, _liveSeenMaxEnd, _liveSeenMaxSeek);
+		if (head <= TimeSpan.Zero)
+		{
+			return head;
+		}
+		if (_liveHeadSampledAt.Year >= 2001)
+		{
+			TimeSpan advance = DateTimeOffset.UtcNow - _liveHeadSampledAt;
+			if (advance > TimeSpan.Zero && advance < TimeSpan.FromHours(6))
+			{
+				head += advance;
+			}
+		}
+		return head;
+	}
+
+	private void NoteLiveHead(TimeSpan candidate)
+	{
+		if (candidate <= TimeSpan.Zero)
+		{
+			return;
+		}
+		TimeSpan extrapolated = GetExtrapolatedLiveHead();
+		if (candidate > extrapolated)
+		{
+			_liveHead = candidate;
+			_liveHeadSampledAt = DateTimeOffset.UtcNow;
+		}
+		else if (_liveHeadSampledAt.Year < 2001)
+		{
+			_liveHead = candidate;
+			_liveHeadSampledAt = DateTimeOffset.UtcNow;
+		}
+		else if (extrapolated > _liveHead)
+		{
+			_liveHead = extrapolated;
+			_liveHeadSampledAt = DateTimeOffset.UtcNow;
 		}
 	}
 
@@ -614,7 +857,7 @@ public sealed class SideSessionViewModel : INotifyPropertyChanged
 		{
 			double val = TextMeasure.Width(Title, 10.0, FontWeights.SemiBold);
 			double val2 = TextMeasure.Width(Artist, 8.0, FontWeights.Normal);
-			double val3 = TextMeasure.Width("0:00 / 0:00", 8.0, FontWeights.Normal);
+			double val3 = TextMeasure.Width(_liveTimelineActive ? "-0:00" : "0:00 / 0:00", 8.0, FontWeights.Normal);
 			double a = Math.Max(val, Math.Max(val2, val3));
 			num = Math.Clamp(Math.Ceiling(a) + 8.0, 44.0, 96.0);
 		}
@@ -633,22 +876,31 @@ public sealed class SideSessionViewModel : INotifyPropertyChanged
 
 	public void SetTransportMode(bool canSkipPrevious, bool canSkipNext, bool canSeek, bool lockMode)
 	{
-		if (!_transportLocked)
+		if (_transportLocked)
 		{
-			_canSkipPrevious = canSkipPrevious;
-			_canSkipNext = canSkipNext;
-			_canSeek = canSeek;
-			_usesSkipIcons = !_isVideo && (canSkipPrevious || canSkipNext);
-			if (lockMode)
+			// Still allow video→seek icon correction if we locked as skip before IsVideo arrived.
+			bool wantSkip = !_isVideo && (canSkipPrevious || canSkipNext);
+			if (_usesSkipIcons && !wantSkip)
 			{
-				_transportLocked = true;
+				_usesSkipIcons = false;
+				OnPropertyChanged("PreviousIconKind");
+				OnPropertyChanged("NextIconKind");
 			}
-			OnPropertyChanged("CanGoPrevious");
-			OnPropertyChanged("CanGoNext");
-			OnPropertyChanged("PreviousIconKind");
-			OnPropertyChanged("NextIconKind");
-			CommandManager.InvalidateRequerySuggested();
+			return;
 		}
+		_canSkipPrevious = canSkipPrevious;
+		_canSkipNext = canSkipNext;
+		_canSeek = canSeek;
+		_usesSkipIcons = !_isVideo && (canSkipPrevious || canSkipNext);
+		if (lockMode)
+		{
+			_transportLocked = true;
+		}
+		OnPropertyChanged("CanGoPrevious");
+		OnPropertyChanged("CanGoNext");
+		OnPropertyChanged("PreviousIconKind");
+		OnPropertyChanged("NextIconKind");
+		CommandManager.InvalidateRequerySuggested();
 	}
 
 	private static string FormatTime(TimeSpan value)
@@ -666,6 +918,10 @@ public sealed class SideSessionViewModel : INotifyPropertyChanged
 		{
 			CanControlVolume = false;
 			PeakLevel = 0.0;
+			return;
+		}
+		if (IsVolumeEditorOpen && Environment.TickCount64 - _volumeWriteTicks < 450)
+		{
 			return;
 		}
 		AppVolumeState state = _volume.GetState(AppId);

@@ -51,6 +51,15 @@ public sealed class TransitionCoordinator
 	{
 		lock (_gate)
 		{
+			// Only while a Demote is still pending (not yet settled). After settle, _desired
+			// still holds the Demote request — blocking StateChanged here permanently broke
+			// pause+play → play+play (left chip never expanded).
+			bool demotePending = _desired?.Intent == TransitionIntent.Demote
+				&& _settledVersion != _desiredVersion;
+			if (demotePending && request.Intent == TransitionIntent.StateChanged)
+			{
+				return _pump;
+			}
 			_desired = request;
 			_desiredVersion++;
 			if (_pump.IsCompleted)
@@ -106,6 +115,7 @@ public sealed class TransitionCoordinator
 					_settledVersion = version;
 					if (_settledVersion == _desiredVersion)
 					{
+						_desired = null;
 						return;
 					}
 				}

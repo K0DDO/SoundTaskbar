@@ -382,6 +382,7 @@ public partial class MainWindow : ILayoutSurface
 
 		PrimarySwapEventArgs? swap = null;
 		_transitionApplying = true;
+		WidgetState layoutTo = plan.To;
 		try
 		{
 			if (plan.Intent is TransitionIntent.Demote or TransitionIntent.LyricsSourceRestart
@@ -390,10 +391,46 @@ public partial class MainWindow : ILayoutSurface
 				CommitTransitionState(plan);
 			}
 
-			// Snap to the plan target; if live state already moved on, finally re-requests.
-			SnapBlockLayout(plan.To);
+			// After demote commit, always snap live PresentationState (forced PausedPlay),
+			// never a stale Single target captured when SMTC had primary.IsPlaying=false.
+			if (plan.Intent == TransitionIntent.Demote)
+			{
+				layoutTo = _viewModel.PresentationState;
+				if (layoutTo.Mode != WidgetMode.PausedPlay
+				    && _viewModel.ShowParkedRail
+				    && _viewModel.SideSessions.Count > 0
+				    && !string.IsNullOrEmpty(_viewModel.PresentationState.Right?.SessionKey))
+				{
+					SideSessionViewModel side = _viewModel.SideSessions[0];
+					layoutTo = new WidgetState(
+						WidgetMode.PausedPlay,
+						RightChipBase.PausedPlay,
+						new ChipState(
+							side.SessionKey,
+							ChipSlot.Left,
+							side.IsPlaying ? ChipPlayback.Playing : ChipPlayback.Paused),
+						new ChipState(
+							_viewModel.PresentationState.Right!.Value.SessionKey,
+							ChipSlot.Right,
+							ChipPlayback.Playing));
+				}
+			}
 
-			if (plan.To.Left?.ContentKind == ChipContentKind.VideoNotice)
+			// Stale Single/pair targets queued while lyrics is on must not close the text rail
+			// (looked like "текст не найден" while LyricsCurrentLine still had content).
+			if (_viewModel.IsLyricsMode && _viewModel.HasSession && layoutTo.Mode != WidgetMode.LyricsPlay)
+			{
+				layoutTo = _viewModel.PresentationState;
+			}
+
+			SnapBlockLayout(layoutTo);
+
+			if (plan.Intent == TransitionIntent.Demote)
+			{
+				_viewModel.EndDemoteCommitNotify();
+			}
+
+			if (layoutTo.Left?.ContentKind == ChipContentKind.VideoNotice)
 			{
 				ScheduleVideoNoticeDismiss();
 			}
@@ -407,8 +444,13 @@ public partial class MainWindow : ILayoutSurface
 		}
 		finally
 		{
+			if (plan.Intent == TransitionIntent.Demote)
+			{
+				_viewModel.EndDemoteCommitNotify();
+			}
 			_transitionApplying = false;
-			if (_layoutReady && _viewModel.PresentationState != plan.To)
+			if (_layoutReady && _viewModel.PresentationState != layoutTo
+			    && plan.Intent != TransitionIntent.Demote)
 			{
 				_ = RequestPresentationStateAsync();
 			}
@@ -446,11 +488,17 @@ public partial class MainWindow : ILayoutSurface
 	{
 		if (target.Mode == WidgetMode.Hidden)
 		{
+			if (_viewModel.Discord.IsVisible)
+			{
+				ApplyDiscordOnlyLayout();
+				return;
+			}
 			CancelVideoNoticeDismiss();
 			_parkedOpen = false;
 			_parkedChipTarget = 0.0;
 			SealParkedReveal(0.0);
 			SnapLyricsRail(0.0);
+			SetMediaChromeVisible(true);
 			ApplyShellWidth(MediaViewModel.SoloWidgetWidth);
 			if (_taskbarHost != null)
 			{
@@ -461,19 +509,92 @@ public partial class MainWindow : ILayoutSurface
 			return;
 		}
 
-		SettleColdStartLayout();
-		// After settle: lock chip expand + visibility to the target mode (pause chip stays compact).
+		SetMediaChromeVisible(true);
+		if (_viewModel.Discord.IsVisible)
+		{
+			SnapDiscordVolumeChrome();
+		}
+
+		if (_viewModel.IsLyricsMode && _viewModel.HasSession && target.Mode != WidgetMode.LyricsPlay)
+		{
+			target = _viewModel.PresentationState;
+		}
+
 		bool leftMedia = target.Left.HasValue && target.Left?.ContentKind == ChipContentKind.Media;
 		bool playPlay = target.Mode == WidgetMode.PlayPlay;
-		LeftChipSurface.SetPlaybackProgress(playPlay ? 1.0 : 0.0);
-		LeftChipSurface.SetReveal(leftMedia ? 1.0 : 0.0);
-		RightChipSurface.SetReveal(target.Right.HasValue ? 1.0 : 0.0);
-		if (leftMedia && target.Mode is WidgetMode.PausedPlay or WidgetMode.PlayPlay)
+		// Honor target only — never treat Single as pair while ShowParkedRail is still true
+		// (that painted pause+pause: compact left ▶ + primary ▶ at pause+play width).
+		bool pairMode = leftMedia && target.Mode is WidgetMode.PausedPlay or WidgetMode.PlayPlay;
+
+		// Leaving LyricsPlay (or any non-lyrics target) must clear the text rail first.
+		// The Single shortcut used to skip SettleColdStartLayout and left lyrics open while
+		// shrinking the shell to SoloWidth — text stayed, song block looked removed.
+		// Never close the rail while lyrics mode is still on (coalesced stale targets).
+		if (target.Mode != WidgetMode.LyricsPlay && !_viewModel.IsLyricsMode)
 		{
-			// play+play→pause+play: collapse meta and re-pin chip to the divider (Right).
-			SnapParkedChipAgainstDivider(playPlay);
+			_lyricsPrimaryReady = false;
+			CloseLyricsRailVisual();
+			ApplyLyricsPrimaryChrome(lyricsChrome: false, collapseParked: false);
+			SyncLyricsTextBrush();
 		}
-		ApplyShellWidth(ResolveShellWidth(target));
+
+		if (pairMode)
+		{
+			// One-shot pair settle: pin expand → measure → shell. Avoid SettleColdStartLayout
+			// which PushTaskbarShellWidth before WidgetRoot, causing a wrong intermediate frame
+			// after demote delay (play+play → pause+play).
+			foreach (SideSessionViewModel side in _viewModel.SideSessions)
+			{
+				// PlayPlay mode always expands the left media chip; don't depend solely on
+				// ShowExpandedMeta (can lag a frame behind PresentationState).
+				if (playPlay && !side.ShowExpandedMeta)
+				{
+					side.ShowExpandedMeta = true;
+				}
+				bool expanded = playPlay && side.ShowExpandedMeta;
+				side.ExpandProgress = expanded ? 1.0 : 0.0;
+				side.MetaRailWidth = expanded ? side.MeasuredMetaRailWidth : 0.0;
+			}
+			LeftChipSurface.SetReveal(1.0);
+			RightChipSurface.SetReveal(target.Right.HasValue ? 1.0 : 0.0);
+			SyncParkedListAlignment(playPlay);
+			SnapParkedChipAgainstDivider(playPlay);
+			if (playPlay)
+			{
+				_viewModel.ApplyPlayPlayCompositeWidth(_parkedChipTarget);
+			}
+			else
+			{
+				_viewModel.ApplyParkedCompositeWidth(_parkedChipTarget);
+			}
+			SnapPausePlayVolumeChrome(collapsed: false);
+			SnapPrimaryVolumeEditorChrome();
+			ApplyChipMarqueeScrims();
+			ApplyShellWidth(ResolveShellWidth(target));
+		}
+		else if (target.Mode == WidgetMode.Single)
+		{
+			// Target has no left chip — hide parked even if VM still has ShowParkedRail.
+			_parkedOpen = false;
+			_parkedChipTarget = 0.0;
+			_playPlayOpen = false;
+			SealParkedReveal(0.0);
+			LeftChipSurface.SetPlaybackProgress(0.0);
+			LeftChipSurface.SetReveal(0.0);
+			RightChipSurface.SetReveal(target.Right.HasValue ? 1.0 : 0.0);
+			SnapPausePlayVolumeChrome(collapsed: false);
+			SnapPrimaryVolumeEditorChrome();
+			ApplyShellWidth(MediaViewModel.SoloWidgetWidth);
+		}
+		else
+		{
+			SettleColdStartLayout();
+			LeftChipSurface.SetPlaybackProgress(playPlay ? 1.0 : 0.0);
+			LeftChipSurface.SetReveal(leftMedia ? 1.0 : 0.0);
+			RightChipSurface.SetReveal(target.Right.HasValue ? 1.0 : 0.0);
+			ApplyShellWidth(ResolveShellWidth(target));
+		}
+
 		if (_taskbarHost != null)
 		{
 			_taskbarHost.RevealFraction = 1.0;
@@ -493,7 +614,7 @@ public partial class MainWindow : ILayoutSurface
 
 	private void ApplyShellWidth(double shell)
 	{
-		double mediaShell = LayoutShellMath.ClampShell(shell);
+		double mediaShell = shell < 1.0 ? 0.0 : LayoutShellMath.ClampShell(shell);
 		double total = WithDiscordChrome(mediaShell);
 		double left = Canvas.GetLeft(WidgetRoot);
 		double current = WidgetRoot.Width > 1.0 ? WidgetRoot.Width : total;
@@ -501,7 +622,7 @@ public partial class MainWindow : ILayoutSurface
 		{
 			Canvas.SetLeft(WidgetRoot, left + current - total);
 		}
-		WidgetRoot.Width = total;
+		WidgetRoot.Width = Math.Max(1.0, total);
 		_viewModel.PublishWidgetWidth(mediaShell);
 		PushTaskbarShellWidth(mediaShell);
 	}
@@ -539,9 +660,15 @@ public partial class MainWindow : ILayoutSurface
 	{
 		if (plan.Intent == TransitionIntent.Demote)
 		{
+			// Roles are committed in OnPlayPlayDemoting; CommitDemoteLayout is idempotent.
+			ParkedHost.BeginAnimation(FrameworkElement.WidthProperty, null);
+			ParkedDivider.BeginAnimation(FrameworkElement.WidthProperty, null);
 			_viewModel.CommitDemoteLayout();
+			SyncParkedListAlignment(plan.To.Mode == WidgetMode.PlayPlay);
+			RightChipSurface.SetReveal(plan.To.Right.HasValue ? 1.0 : 0.0);
+			return;
 		}
-		else if (plan.Intent == TransitionIntent.LyricsSourceRestart)
+		if (plan.Intent == TransitionIntent.LyricsSourceRestart)
 		{
 			_viewModel.CommitLyricsSourceRestart();
 		}

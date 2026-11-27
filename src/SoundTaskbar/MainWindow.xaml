@@ -165,6 +165,7 @@
                 </Grid>
               </StackPanel>
               <Grid Name="ChipVolumeHostExpanded" Column="1" Width="14" Height="36" Margin="0,0,4,0" ClipToBounds="True" VerticalAlignment="Center">
+                <!-- Left-align speaker|slider: speaker stays put, slider opens to the right into meta steal. -->
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
                   <Button Name="ChipVolumeButton" Width="14" Height="36" Padding="0" IsEnabled="{Binding CanControlVolume}">
                     <FrameworkElement.Style>
@@ -432,20 +433,20 @@
           </StackPanel>
           <StackPanel Name="DiscordHost" Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center"
                       DataContext="{Binding Discord}" Visibility="{Binding IsVisible, Converter={StaticResource BoolToVisibilityConverter}}">
-            <Border Width="16.5" Height="28" Background="#00FFFFFF" VerticalAlignment="Center" Margin="4,0,0,0">
+            <Border Name="DiscordDivider" Width="16.5" Height="28" Background="#00FFFFFF" VerticalAlignment="Center" Margin="4,0,0,0">
               <Border Width="2.5" Height="28" CornerRadius="1.25" Background="#AAFFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
             </Border>
             <Grid Name="DiscordMicHost" Width="26" Height="36" ClipToBounds="True" VerticalAlignment="Center">
               <Button Name="DiscordMicButton" Width="26" Height="36" MinHeight="36" Padding="0"
                       HorizontalAlignment="Stretch" Style="{StaticResource CompactMediaButton}"
                       FontFamily="Segoe MDL2 Assets" FontSize="11" Command="{Binding ToggleMuteCommand}"
-                      Content="{Binding MuteGlyph}" ToolTip="Mute microphone" />
+                      Content="{Binding MuteGlyph}" ToolTip="{Binding RpcStatusText}" />
             </Grid>
             <Grid Name="DiscordDeafenHost" Width="26" Height="36" ClipToBounds="True" VerticalAlignment="Center">
               <Button Name="DiscordDeafenButton" Width="26" Height="36" MinHeight="36" Padding="0"
                       HorizontalAlignment="Stretch" Style="{StaticResource CompactMediaButton}"
                       FontFamily="Segoe MDL2 Assets" FontSize="11" Command="{Binding ToggleDeafenCommand}"
-                      Content="{Binding DeafenGlyph}" Foreground="{Binding DeafenBrush}" ToolTip="Deafen" />
+                      Content="{Binding DeafenGlyph}" Foreground="{Binding DeafenBrush}" ToolTip="{Binding RpcStatusText}" />
             </Grid>
             <!-- Primary-chip volume: slider grows left, speaker stays pinned on the right. -->
             <Grid Name="DiscordVolumeHost" Width="26" Height="36" ClipToBounds="True" VerticalAlignment="Center">

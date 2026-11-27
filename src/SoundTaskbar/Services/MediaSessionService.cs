@@ -418,6 +418,8 @@ public sealed class MediaSessionService : IDisposable
 			bool flag = playbackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
 			bool isParkable = flag || playbackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused;
 			string appId = session.SourceAppUserModelId ?? string.Empty;
+			TimeSpan duration = ResolveDuration(timelineProperties);
+			TimeSpan position = ResolvePosition(timelineProperties, duration, flag);
 			return new MediaSessionSnapshot
 			{
 				HasSession = true,
@@ -431,8 +433,10 @@ public sealed class MediaSessionService : IDisposable
 				CanSkipPrevious = controls.IsPreviousEnabled,
 				CanSeek = controls.IsPlaybackPositionEnabled,
 				IsVideo = MediaKindHelper.IsVideo(null, appId, controls.IsPreviousEnabled, controls.IsNextEnabled, controls.IsPlaybackPositionEnabled),
-				Position = timelineProperties.Position,
-				Duration = ((timelineProperties.EndTime > timelineProperties.StartTime) ? (timelineProperties.EndTime - timelineProperties.StartTime) : TimeSpan.Zero),
+				Position = position,
+				Duration = duration,
+				TimelineEnd = timelineProperties.EndTime,
+				TimelineMaxSeek = timelineProperties.MaxSeekTime,
 				Artwork = artwork,
 				Title = string.Empty,
 				Artist = string.Empty
@@ -446,6 +450,50 @@ public sealed class MediaSessionService : IDisposable
 				HasSession = false
 			};
 		}
+	}
+
+	private static TimeSpan ResolveDuration(GlobalSystemMediaTransportControlsSessionTimelineProperties timeline)
+	{
+		if (timeline.EndTime > timeline.StartTime)
+		{
+			return timeline.EndTime - timeline.StartTime;
+		}
+		// Some players (incl. Telegram) fill MaxSeekTime instead of EndTime.
+		if (timeline.MaxSeekTime > timeline.MinSeekTime)
+		{
+			return timeline.MaxSeekTime - timeline.MinSeekTime;
+		}
+		return TimeSpan.Zero;
+	}
+
+	/// <summary>
+	/// SMTC Position is only as fresh as LastUpdatedTime. Telegram (and similar) push
+	/// Position on track/seek/pause only — extrapolate while Playing so we don't treat
+	/// a stale Position as a rewind and reset the local clock every refresh.
+	/// </summary>
+	private static TimeSpan ResolvePosition(
+		GlobalSystemMediaTransportControlsSessionTimelineProperties timeline,
+		TimeSpan duration,
+		bool playing)
+	{
+		TimeSpan position = timeline.Position < TimeSpan.Zero ? TimeSpan.Zero : timeline.Position;
+		if (playing)
+		{
+			DateTimeOffset last = timeline.LastUpdatedTime;
+			if (last.Year >= 2001)
+			{
+				TimeSpan elapsed = DateTimeOffset.UtcNow - last;
+				if (elapsed > TimeSpan.Zero && elapsed < TimeSpan.FromHours(6))
+				{
+					position += elapsed;
+				}
+			}
+		}
+		if (duration > TimeSpan.Zero && position > duration)
+		{
+			position = duration;
+		}
+		return position;
 	}
 
 	private void OnMediaPropertiesChanged(GlobalSystemMediaTransportControlsSession sender, MediaPropertiesChangedEventArgs args)
@@ -484,9 +532,18 @@ public sealed class MediaSessionService : IDisposable
 			CanSkipNext = snap.CanSkipNext,
 			CanSkipPrevious = snap.CanSkipPrevious,
 			CanSeek = snap.CanSeek,
-			IsVideo = MediaKindHelper.IsVideo(playbackType, snap.AppId, snap.CanSkipPrevious, snap.CanSkipNext, snap.CanSeek),
+			IsVideo = MediaKindHelper.IsVideo(
+				playbackType,
+				snap.AppId,
+				snap.CanSkipPrevious,
+				snap.CanSkipNext,
+				snap.CanSeek,
+				title,
+				artist),
 			Position = snap.Position,
 			Duration = snap.Duration,
+			TimelineEnd = snap.TimelineEnd,
+			TimelineMaxSeek = snap.TimelineMaxSeek,
 			Artwork = (artwork ?? snap.Artwork)
 		};
 	}

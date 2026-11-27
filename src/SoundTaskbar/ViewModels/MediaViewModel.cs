@@ -24,6 +24,8 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 
 	private readonly AppVolumeService _volume;
 
+	private readonly DeferredAppVolume _volumeWrite;
+
 	private readonly DispatcherTimer _uiTicker;
 
 	private readonly DispatcherTimer _volumeTicker;
@@ -142,6 +144,28 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 
 	private bool _lastPrimaryWasVideo;
 
+	private string? _liveSessionKey;
+
+	private TimeSpan _liveSeenMinDuration;
+
+	private TimeSpan _liveSeenMaxDuration;
+
+	private TimeSpan _liveSeenMaxEnd;
+
+	private TimeSpan _liveSeenMaxSeek;
+
+	/// <summary>Sticky live edge — never shrinks on DVR rewind.</summary>
+	private TimeSpan _liveHead;
+
+	/// <summary>When _liveHead was last anchored from SMTC / wall extrapolation.</summary>
+	private DateTimeOffset _liveHeadSampledAt;
+
+	private TimeSpan _lastLiveSmtcPosition;
+
+	private int _liveNearHeadHits;
+
+	private bool _liveTimelineActive;
+
 	private bool _demoteCommitPending;
 
 	private MediaSessionSnapshot? _pendingDemotePrimary;
@@ -149,6 +173,9 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 	private List<MediaSessionSnapshot>? _pendingDemoteParked;
 
 	private bool _pendingDemoteKeepArtwork;
+
+	/// <summary>Batch PresentationState / pair flags across CommitDemoteLayout mutations.</summary>
+	private bool _suppressWidgetStateNotify;
 
 	private bool _demoteDelayArmed;
 
@@ -311,13 +338,32 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		IsLyricsMode,
 		IsLyricsMode && IsVideo);
 
-	public WidgetState? PendingDemoteState =>
-		_pendingDemotePrimary == null
-			? null
-			: WidgetStatePlanner.Plan(
-				_pendingDemotePrimary,
-				_pendingDemoteParked?.FirstOrDefault(),
-				lyricsMode: false);
+	public WidgetState? PendingDemoteState
+	{
+		get
+		{
+			if (_pendingDemotePrimary == null)
+			{
+				return null;
+			}
+			ResolveDemotePair(_pendingDemotePrimary, _pendingDemoteParked, out MediaSessionSnapshot primary, out MediaSessionSnapshot? side);
+			if (side == null)
+			{
+				return WidgetStatePlanner.Plan(primary, null, lyricsMode: false);
+			}
+			// Never emit Single for demote-with-side. WidgetStatePlanner.Plan collapses to
+			// Single when !primary.IsPlaying (SMTC flicker), and SnapBlockLayout(Single) then
+			// paints pause+pause before a second StateChanged fixes PausedPlay.
+			return new WidgetState(
+				WidgetMode.PausedPlay,
+				RightChipBase.PausedPlay,
+				new ChipState(
+					side.SessionKey,
+					ChipSlot.Left,
+					side.IsPlaying ? ChipPlayback.Playing : ChipPlayback.Paused),
+				new ChipState(primary.SessionKey, ChipSlot.Right, ChipPlayback.Playing));
+		}
+	}
 
 	public WidgetState? PendingLyricsSourceState =>
 		_pendingLyricsRestartPrimary == null
@@ -437,7 +483,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			if (SetField(ref _isPlaying, value, "IsPlaying"))
 			{
 				OnPropertyChanged("PlayPauseLabel");
-				OnPropertyChanged(nameof(PresentationState));
+				NotifyPresentationState();
 				if (IsVolumeEditorOpen)
 				{
 					IsVolumeEditorOpen = false;
@@ -635,13 +681,15 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 
 	public bool CanGoPrevious => CanSkipPrevious || CanSeek;
 
+	// Video always shows seek glyphs (SMTC often reports skip+seek together; icons
+	// used to flicker to SkipNext when CanSeek briefly dropped while IsVideo stayed true).
 	public TransportIconKind NextIconKind =>
-		(IsVideo && CanSeek) || (!CanSkipNext && CanSeek)
+		IsVideo || (!CanSkipNext && CanSeek)
 			? TransportIconKind.SeekForward
 			: TransportIconKind.SkipNext;
 
 	public TransportIconKind PreviousIconKind =>
-		(IsVideo && CanSeek) || (!CanSkipPrevious && CanSeek)
+		IsVideo || (!CanSkipPrevious && CanSeek)
 			? TransportIconKind.SeekBack
 			: TransportIconKind.SkipPrevious;
 
@@ -695,9 +743,10 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			float num = Math.Clamp(value, 0f, 1f);
 			if (!(Math.Abs(_volumeLevel - num) < 0.0005f))
 			{
-				if (!_suppressVolumeWrite && CanControlVolume && !string.IsNullOrWhiteSpace(AppId) && _volume.TrySetVolume(AppId, num))
+				if (!_suppressVolumeWrite && CanControlVolume && !string.IsNullOrWhiteSpace(AppId))
 				{
-					_volumeWriteTicks = Environment.TickCount64;
+					_volumeWrite.Queue(AppId, num);
+					_volumeWriteTicks = _volumeWrite.LastWriteTicks;
 				}
 				_volumeLevel = num;
 				if (_volumeLevel > 0.001f)
@@ -861,6 +910,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		//IL_032b: Expected Obj, but got Unknown
 		_media = new MediaSessionService();
 		_volume = new AppVolumeService();
+		_volumeWrite = new DeferredAppVolume(_volume);
 		Discord = new DiscordViewModel(_volume);
 		_lyricsModePreferred = LoadLyricsModePreference();
 		_lyricsMode = _lyricsModePreferred;
@@ -985,11 +1035,23 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 
 	private void NotifySourceSlotChanged()
 	{
+		if (_suppressWidgetStateNotify)
+		{
+			return;
+		}
 		OnPropertyChanged("IsPlayPlay");
 		OnPropertyChanged("ShowPairAppIcon");
 		OnPropertyChanged("AppIconVisibility");
 		OnPropertyChanged("SourceLabelVisibility");
 		OnPropertyChanged(nameof(PresentationState));
+	}
+
+	private void NotifyPresentationState()
+	{
+		if (!_suppressWidgetStateNotify)
+		{
+			OnPropertyChanged(nameof(PresentationState));
+		}
 	}
 
 	public void CompleteParkedDismiss()
@@ -1114,8 +1176,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 
 	public async Task WaitForLyricsReadyAsync()
 	{
-		if (!_lyricsMode || _disposed || IsVideo
-		    || MediaKindHelper.IsBrowserAppId(AppId) || MediaKindHelper.IsKnownVideoAppId(AppId))
+		if (!_lyricsMode || _disposed || IsVideo || MediaKindHelper.IsKnownVideoAppId(AppId))
 		{
 			return;
 		}
@@ -1266,6 +1327,11 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			PeakLevel = 0.0;
 			return;
 		}
+		// Skip WASAPI reads while the user is dragging — keeps the thumb sticky.
+		if (IsVolumeEditorOpen && Environment.TickCount64 - _volumeWriteTicks < 450)
+		{
+			return;
+		}
 		AppVolumeState state = _volume.GetState(AppId);
 		CanControlVolume = state.Found;
 		if (!state.Found)
@@ -1329,6 +1395,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			_media.TimelineChanged -= OnTimelineChanged;
 			Discord.Dispose();
 			_media.Dispose();
+			_volumeWrite.Dispose();
 			_volume.Dispose();
 			_lyrics.Dispose();
 			_refreshLock.Dispose();
@@ -1571,6 +1638,10 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 					DesiredWidgetWidth = LyricsShellWidth();
 				}
 				RequestParkedDismiss();
+				bool sameLyricsPrimary = string.Equals(
+					_primarySessionKey,
+					mediaSessionSnapshot3.SessionKey,
+					StringComparison.OrdinalIgnoreCase);
 				_primarySessionKey = mediaSessionSnapshot3.SessionKey;
 				_media.Focus(mediaSessionSnapshot3.SessionKey);
 				ApplyPrimary(mediaSessionSnapshot3, keepArtwork);
@@ -1578,8 +1649,12 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 				{
 					CancelLyricsFetch();
 				}
-				else
+				else if (!sameLyricsPrimary
+				         || !string.Equals(_lyricsTrackKey, BuildTrackKey(Title, Artist), StringComparison.OrdinalIgnoreCase)
+				         || NeedsLyricsDurationRefetch()
+				         || _lyricsLines.Count == 0)
 				{
+					// Closing a non-lyrics app must not wipe/refetch the current line.
 					QueueLyricsFetchIfNeeded();
 				}
 				return;
@@ -1637,23 +1712,56 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			_demoteDelayArmed = true;
 			_demoteDelayFromPrimary = _displayedPrimaryKey;
 			_demoteDelayFromExpanded = SideSessions.FirstOrDefault((SideSessionViewModel s) => s.ShowExpandedMeta)?.SessionKey;
+			// Keep play+play PresentationState during the delay. Applying the sticky paused
+			// primary with IsPlaying=false collapses Plan() to Single; that snap shrinks the
+			// shell to SoloWidth while the left chip is still open and leaves playing content
+			// parked on the left with an empty primary.
+			_freezeTransportChrome = true;
 			_demoteDelayTimer.Stop();
 			_demoteDelayTimer.Start();
 		}
-		_pendingDemotePrimary = primary;
-		_pendingDemoteParked = parked;
 		_pendingDemoteKeepArtwork = keepArtwork;
+		// Prefer a playing pending primary; don't let a paused SMTC flicker replace it.
+		if (_pendingDemotePrimary == null
+		    || (primary.IsPlaying && (primary.SessionKey == _pendingDemotePrimary.SessionKey || !_pendingDemotePrimary.IsPlaying)))
+		{
+			_pendingDemotePrimary = primary;
+			_pendingDemoteParked = parked;
+		}
+		else if (_pendingDemotePrimary.IsPlaying)
+		{
+			_pendingDemoteParked = BuildSideList(enriched, _pendingDemotePrimary.SessionKey, null);
+		}
+		else
+		{
+			_pendingDemotePrimary = primary;
+			_pendingDemoteParked = parked;
+		}
 		string holdPrimaryKey = _demoteDelayFromPrimary ?? _displayedPrimaryKey;
 		MediaSessionSnapshot mediaSessionSnapshot = ((!string.IsNullOrEmpty(holdPrimaryKey)) ? enriched.FirstOrDefault((MediaSessionSnapshot s) => s.SessionKey == holdPrimaryKey) : null) ?? primary;
 		string holdExpandedKey = _demoteDelayFromExpanded ?? SideSessions.FirstOrDefault((SideSessionViewModel s) => s.ShowExpandedMeta)?.SessionKey;
 		MediaSessionSnapshot mediaSessionSnapshot2 = ((holdExpandedKey == null) ? null : enriched.FirstOrDefault((MediaSessionSnapshot s) => s.SessionKey == holdExpandedKey));
 		_parkedDismissPending = false;
-		SyncCollection(SideSessions, BuildSideList(enriched, mediaSessionSnapshot.SessionKey, mediaSessionSnapshot2), freezeTransportIcons: true, mediaSessionSnapshot2?.SessionKey);
-		ShowParkedRail = true;
-		UpdateParkedWatchdog();
-		_primarySessionKey = mediaSessionSnapshot.SessionKey;
-		_media.Focus(mediaSessionSnapshot.SessionKey);
-		ApplyPrimary(mediaSessionSnapshot, keepArtwork);
+		// Suppress PresentationState while holding — mid-hold Single snaps overwrite Demote.
+		_suppressWidgetStateNotify = true;
+		try
+		{
+			SyncCollection(SideSessions, BuildSideList(enriched, mediaSessionSnapshot.SessionKey, mediaSessionSnapshot2), freezeTransportIcons: true, mediaSessionSnapshot2?.SessionKey);
+			ShowParkedRail = true;
+			UpdateParkedWatchdog();
+			_primarySessionKey = mediaSessionSnapshot.SessionKey;
+			_media.Focus(mediaSessionSnapshot.SessionKey);
+			ApplyPrimary(mediaSessionSnapshot, keepArtwork);
+			// Belt-and-suspenders: frozen chrome should already keep this true.
+			if (!IsPlaying)
+			{
+				IsPlaying = true;
+			}
+		}
+		finally
+		{
+			_suppressWidgetStateNotify = false;
+		}
 	}
 
 	private void OnDemoteDelayElapsed()
@@ -1694,19 +1802,94 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			_pendingDemoteParked = null;
 			return;
 		}
-		MediaSessionSnapshot pendingDemotePrimary = _pendingDemotePrimary;
-		List<MediaSessionSnapshot> pendingDemoteParked = _pendingDemoteParked;
-		bool pendingDemoteKeepArtwork = _pendingDemoteKeepArtwork;
+		ResolveDemotePair(_pendingDemotePrimary, _pendingDemoteParked, out MediaSessionSnapshot pendingDemotePrimary, out MediaSessionSnapshot? side);
+		List<MediaSessionSnapshot> pendingDemoteParked = side == null
+			? new List<MediaSessionSnapshot>()
+			: new List<MediaSessionSnapshot> { side };
 		_demoteCommitPending = false;
 		_pendingDemotePrimary = null;
 		_pendingDemoteParked = null;
 		_parkedDismissPending = false;
+		// Primary first, then side. SyncCollection-before-ApplyPrimary left both chips on the
+		// paused session for a frame (pause+pause) when demote swaps who is primary.
+		// Suppress all PresentationState / pair notifies until SnapBlockLayout finishes
+		// (caller ends suppress via EndDemoteCommitNotify).
+		_suppressWidgetStateNotify = true;
+		// Hold froze transport on the sticky primary — take the demote target's glyph/art.
+		_freezeTransportChrome = false;
+		// Prefer art already shown on the left chip for the session we promote.
+		BitmapImage? promoteArt = SideSessions
+			.FirstOrDefault(s => string.Equals(s.SessionKey, pendingDemotePrimary.SessionKey, StringComparison.Ordinal))
+			?.Artwork;
+		_primarySessionKey = pendingDemotePrimary.SessionKey;
+		_media.Focus(pendingDemotePrimary.SessionKey);
+		// keepArtwork=false: role swap must adopt the new primary's identity, not the sticky pause.
+		ApplyPrimary(pendingDemotePrimary, keepArtwork: false);
+		if (Artwork == null && promoteArt != null)
+		{
+			Artwork = promoteArt;
+		}
+		// Demote-with-side always means the right chip is the playing one for chrome.
+		if (pendingDemoteParked.Count > 0 && !IsPlaying)
+		{
+			IsPlaying = true;
+		}
 		SyncCollection(SideSessions, pendingDemoteParked, freezeTransportIcons: true);
 		ShowParkedRail = true;
 		UpdateParkedWatchdog();
-		_primarySessionKey = pendingDemotePrimary.SessionKey;
-		_media.Focus(pendingDemotePrimary.SessionKey);
-		ApplyPrimary(pendingDemotePrimary, pendingDemoteKeepArtwork);
+		// Collapse expand before the next layout pass so we don't paint play+play chrome
+		// on the paused side while SnapBlockLayout is still queued.
+		foreach (SideSessionViewModel s in SideSessions)
+		{
+			s.ExpandProgress = 0.0;
+			s.MetaRailWidth = 0.0;
+		}
+		_demoteDelayFromPrimary = null;
+		_demoteDelayFromExpanded = null;
+	}
+
+	public void EndDemoteCommitNotify()
+	{
+		if (_suppressWidgetStateNotify)
+		{
+			_suppressWidgetStateNotify = false;
+			NotifySourceSlotChanged();
+		}
+	}
+
+	/// <summary>
+	/// SMTC can briefly report the playing session as paused while demote is armed.
+	/// Keep the still-playing session on the right so Plan() does not collapse to Single
+	/// (which painted pause+pause, then corrected to paused+play).
+	/// </summary>
+	private void ResolveDemotePair(
+		MediaSessionSnapshot primary,
+		List<MediaSessionSnapshot>? parked,
+		out MediaSessionSnapshot resolvedPrimary,
+		out MediaSessionSnapshot? resolvedSide)
+	{
+		resolvedPrimary = primary;
+		resolvedSide = parked?.FirstOrDefault();
+		if (resolvedSide == null)
+		{
+			return;
+		}
+		if (!resolvedPrimary.IsPlaying && resolvedSide.IsPlaying)
+		{
+			resolvedPrimary = resolvedSide;
+			resolvedSide = primary;
+			return;
+		}
+		// Both paused (SMTC flicker): promote the session that was the expanded left chip.
+		string? expanded = _demoteDelayFromExpanded;
+		if (!resolvedPrimary.IsPlaying
+		    && !string.IsNullOrEmpty(expanded)
+		    && string.Equals(resolvedSide.SessionKey, expanded, StringComparison.Ordinal)
+		    && !string.Equals(resolvedPrimary.SessionKey, expanded, StringComparison.Ordinal))
+		{
+			resolvedPrimary = resolvedSide;
+			resolvedSide = primary;
+		}
 	}
 
 	private bool ShouldHoldEmptySessions()
@@ -1808,6 +1991,8 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			IsVideo = true,
 			Position = EstimatePosition(),
 			Duration = _duration,
+			TimelineEnd = _duration,
+			TimelineMaxSeek = _duration,
 			Artwork = value2
 		};
 	}
@@ -1831,6 +2016,8 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			IsVideo = true,
 			Position = snap.Position,
 			Duration = snap.Duration,
+			TimelineEnd = snap.TimelineEnd,
+			TimelineMaxSeek = snap.TimelineMaxSeek,
 			Artwork = snap.Artwork
 		};
 	}
@@ -1854,6 +2041,8 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			IsVideo = snap.IsVideo,
 			Position = snap.Position,
 			Duration = snap.Duration,
+			TimelineEnd = snap.TimelineEnd,
+			TimelineMaxSeek = snap.TimelineMaxSeek,
 			Artwork = snap.Artwork
 		};
 	}
@@ -2065,12 +2254,12 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		string text2 = !string.IsNullOrWhiteSpace(snap.Artist)
 			? snap.Artist
 			: (pendingPrimarySkip ? string.Empty : (value2.Item2 ?? string.Empty));
+		// Trust MediaKindHelper (via snap.IsVideo). Do not force every browser session to video —
+		// Spotify / Яндекс Музыка in Chrome report as chrome.exe but PlaybackType=Music.
 		bool flag = MediaKindHelper.IsKnownMusicAppId(snap.AppId)
+			|| MediaKindHelper.LooksLikeMusicWebSession(snap.AppId, text, text2)
 			? false
-			: MediaKindHelper.IsBrowserAppId(snap.AppId)
-			  || MediaKindHelper.IsKnownVideoAppId(snap.AppId)
-			  || snap.IsVideo
-			  || (_kindCache.TryGetValue(snap.SessionKey, out var cachedVideo) && cachedVideo);
+			: MediaKindHelper.IsKnownVideoAppId(snap.AppId) || snap.IsVideo;
 		_kindCache[snap.SessionKey] = flag;
 		return new MediaSessionSnapshot
 		{
@@ -2089,6 +2278,8 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			IsVideo = flag,
 			Position = snap.Position,
 			Duration = snap.Duration,
+			TimelineEnd = snap.TimelineEnd,
+			TimelineMaxSeek = snap.TimelineMaxSeek,
 			Artwork = (snap.Artwork ?? value)
 		};
 	}
@@ -2130,7 +2321,6 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 				}, ToggleSideSessionAsync, PreviousSideSessionAsync, NextSideSessionAsync);
 				target.Add(sideSessionViewModel2);
 			}
-			sideSessionViewModel2.SetTransportMode(snap.CanSkipPrevious, snap.CanSkipNext, snap.CanSeek, freezeTransportIcons);
 			bool flag = string.Equals(snap.SessionKey, expandedKey, StringComparison.Ordinal);
 			sideSessionViewModel2.AppId = snap.AppId;
 			TryRaiseSideTrackSkip(sideSessionViewModel2, snap);
@@ -2146,10 +2336,12 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			}
 			sideSessionViewModel2.SourceName = MediaSourceFormatter.Format(snap.AppId);
 			sideSessionViewModel2.IsPlaying = snap.IsPlaying;
+			// IsVideo before SetTransportMode so seek/skip glyphs lock from the right kind.
 			sideSessionViewModel2.IsVideo = snap.IsVideo;
+			sideSessionViewModel2.SetTransportMode(snap.CanSkipPrevious, snap.CanSkipNext, snap.CanSeek, freezeTransportIcons);
 			sideSessionViewModel2.CanToggle = (snap.IsPlaying ? snap.CanPause : snap.CanPlay);
 			sideSessionViewModel2.ShowExpandedMeta = flag;
-			sideSessionViewModel2.ApplyTimeline(snap.Position, snap.Duration);
+			sideSessionViewModel2.ApplyTimeline(snap.Position, snap.Duration, snap.TimelineEnd, snap.TimelineMaxSeek);
 			sideSessionViewModel2.RefreshVolume();
 			if (_iconCache.TryGetValue(snap.AppId, out BitmapImage value))
 			{
@@ -2299,6 +2491,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			_stickyMediaSessionKey = null;
 			_stickyMediaUntil = DateTimeOffset.MinValue;
 			_stickyMediaWasPlaying = false;
+			ClearLiveTimelineState();
 			_emptySessionsGraceUntil = null;
 			_primarySessionKey = string.Empty;
 			_displayedPrimaryKey = string.Empty;
@@ -2387,7 +2580,6 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		}
 		_primarySessionKey = snapshot.SessionKey;
 		_displayedPrimaryKey = snapshot.SessionKey;
-		OnPropertyChanged(nameof(PresentationState));
 		TryRaiseTrackSkip(snapshot);
 		if ((!keepArtwork | staleVisuals) || !string.IsNullOrWhiteSpace(snapshot.Title))
 		{
@@ -2410,14 +2602,22 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		{
 			_freezeTransportChrome = true;
 		}
+		// Freeze only skip/seek *icons* across SMTC flickers. Always take IsPlaying unless
+		// demote-hold is pinning the sticky primary (video pause used to freeze the glyph).
 		if (!_freezeTransportChrome)
 		{
 			CanSkipNext = snapshot.CanSkipNext;
 			CanSkipPrevious = snapshot.CanSkipPrevious;
 			CanSeek = snapshot.CanSeek;
+		}
+		if (!_demoteDelayArmed)
+		{
 			CanTogglePlayback = (snapshot.IsPlaying ? snapshot.CanPause : snapshot.CanPlay);
 			IsPlaying = snapshot.IsPlaying;
 		}
+		// After key + playback are consistent — early notify used stale IsPlaying and
+		// collapsed Plan() to Single (pause+pause flash while parked rail still open).
+		NotifyPresentationState();
 		if (flag && IsVolumeEditorOpen)
 		{
 			IsVolumeEditorOpen = false;
@@ -2436,6 +2636,18 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		{
 			timeSpan2 = timeSpan;
 		}
+		UpdateLiveTimelineState(
+			snapshot.SessionKey,
+			snapshot.AppId,
+			snapshot.Title,
+			snapshot.Artist,
+			timeSpan,
+			timeSpan2,
+			snapshot.TimelineEnd,
+			snapshot.TimelineMaxSeek,
+			snapshot.IsPlaying,
+			snapshot.IsVideo,
+			snapshot.CanSeek);
 		SyncTimeline(timeSpan2, timeSpan, _freezeTransportChrome ? IsPlaying : snapshot.IsPlaying);
 		BitmapImage value;
 		if (snapshot.Artwork != null)
@@ -2737,7 +2949,6 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 	private void BeginEarlyLyricsFetchForSnapshot(MediaSessionSnapshot snapshot, int direction)
 	{
 		if (!_lyricsMode || snapshot.IsVideo
-		    || MediaKindHelper.IsBrowserAppId(snapshot.AppId)
 		    || MediaKindHelper.IsKnownVideoAppId(snapshot.AppId))
 		{
 			return;
@@ -2793,7 +3004,11 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 
 	private void SyncTimeline(TimeSpan reported, TimeSpan duration, bool playing)
 	{
-		_duration = duration;
+		// Keep last known duration when a sparse SMTC briefly reports 0 (Telegram flicker).
+		if (duration > TimeSpan.Zero || !MediaKindHelper.UsesSparseSmtcTimeline(AppId))
+		{
+			_duration = duration;
+		}
 		double totalSeconds = _clock.Elapsed.TotalSeconds;
 		if (totalSeconds < _seekGuardUntil)
 		{
@@ -2809,17 +3024,52 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		if (!playing)
 		{
 			_seekAnimating = false;
-			SetTimelineAnchor(reported, playing: false);
-			PublishTimeline(reported);
+			TimeSpan pausedAt = reported;
+			// Sparse sources sometimes push Position=0 on pause/toggle — keep the clock.
+			if (MediaKindHelper.UsesSparseSmtcTimeline(AppId)
+			    && reported <= TimeSpan.FromMilliseconds(250)
+			    && EstimatePosition() > TimeSpan.FromSeconds(1.5))
+			{
+				pausedAt = EstimatePosition();
+			}
+			SetTimelineAnchor(pausedAt, playing: false);
+			PublishTimeline(pausedAt);
 			return;
 		}
 		TimeSpan timeSpan2 = EstimatePosition();
 		double totalSeconds2 = (reported - timeSpan2).TotalSeconds;
+		// Live DVR: keep a local clock while behind. Chrome often re-sends the same
+		// old Position every refresh — adopting that snaps estimate back and freezes -lag.
+		// Only adopt: forward catch-up, widget seek-guard confirm, or a real SMTC rewind
+		// (Position itself moved backward vs the previous report).
+		if (_liveTimelineActive)
+		{
+			TimeSpan previousReport = _lastLiveSmtcPosition;
+			_lastLiveSmtcPosition = reported;
+			bool smtcRewound = previousReport > TimeSpan.Zero
+			                   && (previousReport - reported).TotalSeconds >= 2.0;
+			bool inSeekGuard = totalSeconds < _seekGuardUntil;
+			if (totalSeconds2 >= 1.25 || smtcRewound || (inSeekGuard && Math.Abs(totalSeconds2) <= 2.0))
+			{
+				_seekAnimating = false;
+				SetTimelineAnchor(reported, playing: true);
+				PublishTimeline(reported);
+			}
+			return;
+		}
+		// Telegram-style stale Position looks like a huge rewind every refresh — ignore lag
+		// behind the local clock; only adopt forward seeks / fresh anchors.
+		if (MediaKindHelper.UsesSparseSmtcTimeline(AppId) && _playbackRate > 0.0
+		    && timeSpan2 > TimeSpan.FromSeconds(0.5) && totalSeconds2 < -1.0)
+		{
+			_playbackRate = 1.0;
+			return;
+		}
 		if (Math.Abs(totalSeconds2) >= 1.5 || _playbackRate <= 0.0)
 		{
 			_seekAnimating = false;
 			SetTimelineAnchor(reported, playing: true);
-			if (totalSeconds2 <= -1.5)
+			if (totalSeconds2 <= -1.5 && !MediaKindHelper.UsesSparseSmtcTimeline(AppId))
 			{
 				_seekGuardUntil = totalSeconds + 1.25;
 			}
@@ -2883,7 +3133,7 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 	private void QueueLyricsFetchIfNeeded()
 	{
 		if (!_lyricsMode || _disposed || !HasSession || IsVideo
-		    || MediaKindHelper.IsBrowserAppId(AppId) || MediaKindHelper.IsKnownVideoAppId(AppId)
+		    || MediaKindHelper.IsKnownVideoAppId(AppId)
 		    || IsPlaceholderTitle(Title) || string.IsNullOrWhiteSpace(Artist))
 		{
 			return;
@@ -2913,21 +3163,67 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		if (!flag || flag2 || flag3)
 		{
 			bool flag4 = _lyricsTrackKey != null && !flag;
+			bool sameTrackRefetch = flag && (flag2 || flag3);
 
-			// Instant path only when cache entry is for this exact title/artist and duration still fits.
-			if (!flag2 && !flag3
-			    && _lyricsCache.TryGetValue(text, out LyricsCacheEntry? cached)
+			// Instant path when cache matches; for duration refetch keep showing good cache
+			// while a background search runs (don't flash "Текст не найден").
+			if (_lyricsCache.TryGetValue(text, out LyricsCacheEntry? cached)
 			    && CacheMatchesCurrentTrack(cached)
-			    && !CachedLyricsNeedsDurationRefetch(cached))
+			    && IsGoodSyncedLyrics(cached.Result)
+			    && (!CachedLyricsNeedsDurationRefetch(cached) || sameTrackRefetch))
 			{
 				CancelLyricsFetch();
 				_lyricsTrackKey = text;
-				_lyricsFetchedWithDuration = _duration > TimeSpan.FromSeconds(5.0) ? _duration : cached.Duration;
+				if (!sameTrackRefetch || _lyricsLines.Count == 0 || IsLyricsStatus)
+				{
+					_lyricsFetchedWithDuration = _duration > TimeSpan.FromSeconds(5.0) ? _duration : cached.Duration;
+					_lyricsLoading = false;
+					_lyricsDeferDisplay = false;
+					_pendingLyricsApply = null;
+					_lyricsFreezeScrub = false;
+					ApplyLyricsResult(cached.Result, position: EstimatePosition());
+					TouchLyricsCache(text);
+				}
+				PrefetchNextAfter(text);
+				if (flag4)
+				{
+					LyricsTrackRefreshing?.Invoke(this, EventArgs.Empty);
+				}
+				// Duration drift: still re-fetch in background without blanking the rail.
+				if (!sameTrackRefetch || !CachedLyricsNeedsDurationRefetch(cached))
+				{
+					if (!flag2 && !flag3)
+					{
+						return;
+					}
+					if (!CachedLyricsNeedsDurationRefetch(cached) && !flag3)
+					{
+						return;
+					}
+				}
+				if (!CachedLyricsNeedsDurationRefetch(cached) && !flag3 && !flag2)
+				{
+					return;
+				}
+				// Fall through to background refetch when duration drifted.
+				if (!sameTrackRefetch)
+				{
+					return;
+				}
+			}
+			else if (!flag2 && !flag3
+			         && _lyricsCache.TryGetValue(text, out LyricsCacheEntry? softCached)
+			         && IsGoodSyncedLyrics(softCached.Result))
+			{
+				// Title/artist whitespace drift — still trust a good cache hit by key.
+				CancelLyricsFetch();
+				_lyricsTrackKey = text;
+				_lyricsFetchedWithDuration = _duration > TimeSpan.FromSeconds(5.0) ? _duration : softCached.Duration;
 				_lyricsLoading = false;
 				_lyricsDeferDisplay = false;
 				_pendingLyricsApply = null;
 				_lyricsFreezeScrub = false;
-				ApplyLyricsResult(cached.Result, position: EstimatePosition());
+				ApplyLyricsResult(softCached.Result, position: EstimatePosition());
 				TouchLyricsCache(text);
 				PrefetchNextAfter(text);
 				if (flag4)
@@ -2943,17 +3239,21 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			TaskCompletionSource ready = (_lyricsReadyTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
 			_lyricsLoading = true;
 			CancellationTokenSource cancellationTokenSource = (_lyricsCts = new CancellationTokenSource());
-			_lyricsLines = Array.Empty<LyricLine>();
-			_lyricsIndex = -1;
-			_lyricsInGap = false;
-			_lyricsLastPosition = TimeSpan.Zero;
 			_pendingLyricsApply = null;
 			_lyricsFreezeScrub = false;
-			// Track change / fresh fetch: hide text until Apply() has the new lyrics ready.
 			_lyricsDeferDisplay = false;
-			LyricsCurrentLine = string.Empty;
-			LyricsNextLine = string.Empty;
-			LyricsStatus = string.Empty;
+			// Same-track duration refetch: keep current lines on screen until Apply.
+			// Track change: clear so we don't show the previous song's text.
+			if (!sameTrackRefetch)
+			{
+				_lyricsLines = Array.Empty<LyricLine>();
+				_lyricsIndex = -1;
+				_lyricsInGap = false;
+				_lyricsLastPosition = TimeSpan.Zero;
+				LyricsCurrentLine = string.Empty;
+				LyricsNextLine = string.Empty;
+				LyricsStatus = string.Empty;
+			}
 			if (flag4)
 			{
 				LyricsTrackRefreshing?.Invoke(this, EventArgs.Empty);
@@ -2965,26 +3265,34 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		}
 		else
 		{
-			// Same track key but empty/♪ after rapid skips — recover from a good cache entry.
-			if (_lyricsLines.Count == 0
-			    && _lyricsCache.TryGetValue(text, out LyricsCacheEntry? recover)
-			    && CacheMatchesCurrentTrack(recover)
-			    && recover.Result.Found
-			    && !recover.Result.Instrumental
-			    && recover.Result.Lines.Count > 0)
-			{
-				_lyricsFreezeScrub = false;
-				_lyricsDeferDisplay = false;
-				_lyricsLoading = false;
-				ApplyLyricsResult(recover.Result, position: EstimatePosition());
-			}
+			// Same track key but empty/status after rapid skips — recover from a good cache entry.
+			TryRecoverLyricsFromCache(text);
 			PrefetchNextAfter(text);
 		}
 	}
 
+	private bool TryRecoverLyricsFromCache(string trackKey)
+	{
+		if (_lyricsLines.Count > 0 && !IsLyricsStatus)
+		{
+			return false;
+		}
+		if (!_lyricsCache.TryGetValue(trackKey, out LyricsCacheEntry? recover)
+		    || !IsGoodSyncedLyrics(recover.Result))
+		{
+			return false;
+		}
+		_lyricsFreezeScrub = false;
+		_lyricsDeferDisplay = false;
+		_lyricsLoading = false;
+		ApplyLyricsResult(recover.Result, position: EstimatePosition());
+		TouchLyricsCache(trackKey);
+		return true;
+	}
+
 	private async Task FetchLyricsAsync(string title, string artist, TimeSpan duration, string trackKey, CancellationToken cancellationToken, TaskCompletionSource ready)
 	{
-		if (IsVideo || MediaKindHelper.IsBrowserAppId(AppId) || MediaKindHelper.IsKnownVideoAppId(AppId))
+		if (IsVideo || MediaKindHelper.IsKnownVideoAppId(AppId))
 		{
 			_lyricsLoading = false;
 			ready.TrySetResult();
@@ -3395,12 +3703,16 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 		if (timeSpan < _lyricsLines[0].Start)
 		{
 			TimeSpan start = _lyricsLines[0].Start;
-			string item = FormatLyricPreview(_lyricsLines[0].Text);
+			string first = _lyricsLines[0].Text;
+			// Preview must be the *next* line — using the first line again made the
+			// chorus opener show duplicated when the song starts without a long intro.
+			string upcoming = FormatLyricPreview(first);
+			string afterFirst = NextDistinctPreview(0, first);
 			if (start >= LyricsGapThreshold)
 			{
-				return (Current: LyricsInstrumentalGlyph, Preview: item, Index: -1, InGap: true);
+				return (Current: LyricsInstrumentalGlyph, Preview: upcoming, Index: -1, InGap: true);
 			}
-			return (Current: _lyricsLines[0].Text, Preview: item, Index: -1, InGap: false);
+			return (Current: first, Preview: afterFirst, Index: -1, InGap: false);
 		}
 		int num = 0;
 		for (int i = 0; i < count && _lyricsLines[i].Start <= timeSpan; i++)
@@ -3408,12 +3720,30 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 			num = i;
 		}
 		LyricLine lyricLine = _lyricsLines[num];
-		string item2 = ((num + 1 < count) ? FormatLyricPreview(_lyricsLines[num + 1].Text) : string.Empty);
+		string item2 = NextDistinctPreview(num, lyricLine.Text);
 		if (string.IsNullOrWhiteSpace(lyricLine.Text))
 		{
 			return (Current: LyricsInstrumentalGlyph, Preview: item2, Index: num, InGap: true);
 		}
 		return (Current: lyricLine.Text, Preview: item2, Index: num, InGap: false);
+	}
+
+	/// <summary>Next line after <paramref name="index"/> whose text differs from <paramref name="current"/>.</summary>
+	private string NextDistinctPreview(int index, string? current)
+	{
+		for (int i = index + 1; i < _lyricsLines.Count; i++)
+		{
+			string text = _lyricsLines[i].Text;
+			if (string.IsNullOrWhiteSpace(text))
+			{
+				continue;
+			}
+			if (!string.Equals(text, current, StringComparison.OrdinalIgnoreCase))
+			{
+				return FormatLyricPreview(text);
+			}
+		}
+		return string.Empty;
 	}
 
 	private void ApplyLyricsDisplay((string Current, string Preview, int Index, bool InGap) state, bool animate)
@@ -3521,14 +3851,194 @@ public sealed class MediaViewModel : INotifyPropertyChanged, IDisposable
 
 	private void PublishTimeline(TimeSpan position)
 	{
-		string text = Format(position) + " / " + Format(_duration);
-		double num = ((_duration.TotalSeconds <= 0.0) ? 0.0 : Math.Clamp(position.TotalSeconds / _duration.TotalSeconds, 0.0, 1.0));
+		string text;
+		double num;
+		if (_liveTimelineActive)
+		{
+			TimeSpan head = GetExtrapolatedLiveHead();
+			(text, num) = LiveTimeline.Format(position, _duration, head);
+		}
+		else
+		{
+			text = Format(position) + " / " + Format(_duration);
+			num = ((_duration.TotalSeconds <= 0.0) ? 0.0 : Math.Clamp(position.TotalSeconds / _duration.TotalSeconds, 0.0, 1.0));
+		}
 		double num2 = (_seekAnimating ? 0.0004 : 0.0025);
 		if (!(text == TimeText) || !(Math.Abs(num - Progress) < num2))
 		{
 			TimeText = text;
 			Progress = num;
 		}
+	}
+
+	/// <summary>
+	/// Live edge advances in real time even when SMTC is quiet. Position advances with
+	/// playback — so at 1× behind live, lag stays ~flat; when paused, lag grows.
+	/// </summary>
+	private TimeSpan GetExtrapolatedLiveHead()
+	{
+		TimeSpan head = LiveTimeline.MaxHead(_liveHead, _duration, _liveSeenMaxEnd, _liveSeenMaxSeek);
+		if (head <= TimeSpan.Zero)
+		{
+			return head;
+		}
+		if (_liveHeadSampledAt.Year >= 2001)
+		{
+			TimeSpan advance = DateTimeOffset.UtcNow - _liveHeadSampledAt;
+			if (advance > TimeSpan.Zero && advance < TimeSpan.FromHours(6))
+			{
+				head += advance;
+			}
+		}
+		return head;
+	}
+
+	private void NoteLiveHead(TimeSpan candidate)
+	{
+		if (candidate <= TimeSpan.Zero)
+		{
+			return;
+		}
+		// Only raise the sticky head. Never let a quieter SMTC sample rewind the
+		// wall-clock extrapolation (that used to freeze lag at a constant offset).
+		TimeSpan extrapolated = GetExtrapolatedLiveHead();
+		if (candidate > extrapolated)
+		{
+			_liveHead = candidate;
+			_liveHeadSampledAt = DateTimeOffset.UtcNow;
+		}
+		else if (_liveHeadSampledAt.Year < 2001)
+		{
+			_liveHead = candidate;
+			_liveHeadSampledAt = DateTimeOffset.UtcNow;
+		}
+		else if (extrapolated > _liveHead)
+		{
+			// Commit wall-clock into sticky head so sample time stays fresh.
+			_liveHead = extrapolated;
+			_liveHeadSampledAt = DateTimeOffset.UtcNow;
+		}
+	}
+
+	private void UpdateLiveTimelineState(
+		string sessionKey,
+		string appId,
+		string title,
+		string artist,
+		TimeSpan duration,
+		TimeSpan position,
+		TimeSpan timelineEnd,
+		TimeSpan timelineMaxSeek,
+		bool playing,
+		bool isVideo,
+		bool canSeek)
+	{
+		if (!MediaKindHelper.IsLiveCapableSource(appId)
+		    || MediaKindHelper.LooksLikeMusicWebSession(appId, title, artist))
+		{
+			ClearLiveTimelineState();
+			return;
+		}
+
+		if (!string.Equals(sessionKey, _liveSessionKey, StringComparison.OrdinalIgnoreCase))
+		{
+			_liveSessionKey = sessionKey;
+			_liveSeenMinDuration = duration;
+			_liveSeenMaxDuration = duration;
+			_liveSeenMaxEnd = timelineEnd;
+			_liveSeenMaxSeek = timelineMaxSeek;
+			_liveHead = LiveTimeline.MaxHead(duration, timelineEnd, timelineMaxSeek);
+			_liveHeadSampledAt = DateTimeOffset.UtcNow;
+			_liveNearHeadHits = 0;
+			_liveTimelineActive = MediaKindHelper.LooksLikeLiveBroadcast(appId, title, artist);
+		}
+
+		if (MediaKindHelper.LooksLikeLiveBroadcast(appId, title, artist))
+		{
+			_liveTimelineActive = true;
+		}
+
+		// YouTube Live often has no duration / Infinity → SMTC zero duration while playing.
+		if (playing && isVideo && canSeek && duration <= TimeSpan.Zero)
+		{
+			_liveTimelineActive = true;
+		}
+
+		if (duration > TimeSpan.Zero)
+		{
+			if (_liveSeenMinDuration <= TimeSpan.Zero || duration < _liveSeenMinDuration)
+			{
+				_liveSeenMinDuration = duration;
+			}
+			if (duration > _liveSeenMaxDuration)
+			{
+				_liveSeenMaxDuration = duration;
+			}
+			if (_liveSeenMaxDuration - _liveSeenMinDuration >= TimeSpan.FromSeconds(2.0))
+			{
+				_liveTimelineActive = true;
+			}
+		}
+
+		// Absolute End/MaxSeek advance even when seek-window length is stable (YouTube DVR).
+		bool headMoved = false;
+		if (timelineEnd > _liveSeenMaxEnd + TimeSpan.FromSeconds(1.5))
+		{
+			headMoved = true;
+			_liveTimelineActive = true;
+		}
+		if (timelineEnd > _liveSeenMaxEnd)
+		{
+			_liveSeenMaxEnd = timelineEnd;
+		}
+		if (timelineMaxSeek > _liveSeenMaxSeek + TimeSpan.FromSeconds(1.5))
+		{
+			headMoved = true;
+			_liveTimelineActive = true;
+		}
+		if (timelineMaxSeek > _liveSeenMaxSeek)
+		{
+			_liveSeenMaxSeek = timelineMaxSeek;
+		}
+		NoteLiveHead(LiveTimeline.MaxHead(duration, timelineEnd, timelineMaxSeek));
+		if (headMoved)
+		{
+			_liveTimelineActive = true;
+		}
+
+		// Watching with the stream: position stays near the live head while playing.
+		TimeSpan head = GetExtrapolatedLiveHead();
+		if (head <= TimeSpan.Zero)
+		{
+			head = duration;
+		}
+		if (playing && isVideo && canSeek && head > TimeSpan.FromSeconds(20.0)
+		    && head - position <= TimeSpan.FromSeconds(6.0))
+		{
+			_liveNearHeadHits++;
+			if (_liveNearHeadHits >= 2)
+			{
+				_liveTimelineActive = true;
+			}
+		}
+		else if (!playing || (head > TimeSpan.Zero && head - position > TimeSpan.FromSeconds(12.0)))
+		{
+			_liveNearHeadHits = 0;
+		}
+	}
+
+	private void ClearLiveTimelineState()
+	{
+		_liveSessionKey = null;
+		_liveSeenMinDuration = TimeSpan.Zero;
+		_liveSeenMaxDuration = TimeSpan.Zero;
+		_liveSeenMaxEnd = TimeSpan.Zero;
+		_liveSeenMaxSeek = TimeSpan.Zero;
+		_liveHead = TimeSpan.Zero;
+		_liveHeadSampledAt = default;
+		_lastLiveSmtcPosition = TimeSpan.Zero;
+		_liveNearHeadHits = 0;
+		_liveTimelineActive = false;
 	}
 
 	private static string Format(TimeSpan value)

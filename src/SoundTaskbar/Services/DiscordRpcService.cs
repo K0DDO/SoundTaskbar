@@ -24,9 +24,11 @@ public sealed class DiscordRpcService : IDisposable
 	private const int OpPong = 4;
 	private static readonly TimeSpan AuthorizeTimeout = TimeSpan.FromMinutes(3);
 	private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(12);
-	private static readonly TimeSpan AuthorizeRetryCooldown = TimeSpan.FromMinutes(2);
+	private static readonly TimeSpan AuthorizeRetryCooldown = TimeSpan.FromSeconds(45);
+	private static readonly string[] AuthScopes = ["rpc", "rpc.voice.read", "rpc.voice.write"];
 
 	private readonly object _gate = new();
+	private readonly SemaphoreSlim _writeLock = new(1, 1);
 	private readonly HttpClient _http = new()
 	{
 		Timeout = TimeSpan.FromSeconds(12),
@@ -44,6 +46,9 @@ public sealed class DiscordRpcService : IDisposable
 	private string? _accessToken;
 	private long _authorizeBlockedUntilTicks;
 	private bool _authorizeInFlight;
+	private bool _forceConsent;
+	private int _authFailStreak;
+	private string? _lastError;
 
 	public bool IsConnected
 	{
@@ -55,6 +60,8 @@ public sealed class DiscordRpcService : IDisposable
 			}
 		}
 	}
+
+	public string? LastError => _lastError;
 
 	public bool IsMuted { get; private set; }
 	public bool IsDeafened { get; private set; }
@@ -72,13 +79,59 @@ public sealed class DiscordRpcService : IDisposable
 		await Task.CompletedTask;
 	}
 
-	public Task ToggleMuteAsync() => SetVoiceAsync(mute: !IsMuted, deaf: null);
+	public Task ToggleMuteAsync()
+	{
+		// While deafened, Discord keeps mute=true; toggling mute alone is a no-op visually.
+		if (IsDeafened && IsMuted)
+		{
+			return SetVoiceAsync(mute: false, deaf: false);
+		}
+		return SetVoiceAsync(mute: !IsMuted, deaf: null);
+	}
 
 	public Task ToggleDeafenAsync()
 	{
-		// Discord deafen also mutes the mic; undeafen clears both.
-		bool deafen = !IsDeafened;
-		return SetVoiceAsync(mute: deafen, deaf: deafen);
+		if (IsDeafened)
+		{
+			// Undeafen only — do not force mute=false. Sending mute:false caused a one-frame
+			// white mic flash when the user was muted before deafening (Discord restores mute).
+			return SetVoiceAsync(mute: null, deaf: false);
+		}
+		// Deafen always mutes the mic in Discord.
+		return SetVoiceAsync(mute: true, deaf: true);
+	}
+
+	/// <summary>
+	/// User clicked a Discord control — drop AUTHORIZE cooldown, discard a dead token,
+	/// and bounce the IPC session so consent can show.
+	/// </summary>
+	public void NudgeAuthorize()
+	{
+		_authorizeBlockedUntilTicks = 0;
+		_forceConsent = true;
+		if (IsConnected)
+		{
+			return;
+		}
+
+		// Stale tokens fail AUTHENTICATE forever without clearing — force a fresh AUTHORIZE.
+		_accessToken = null;
+		SaveToken(null);
+		_authFailStreak = 0;
+		Log("nudge: cleared token, forcing consent AUTHORIZE");
+
+		CancellationTokenSource? session;
+		lock (_gate)
+		{
+			session = _sessionCts;
+		}
+		try
+		{
+			session?.Cancel();
+		}
+		catch
+		{
+		}
 	}
 
 	public Task SetOutputVolumeAsync(float volume)
@@ -92,6 +145,11 @@ public sealed class DiscordRpcService : IDisposable
 
 	private async Task SetVoiceAsync(bool? mute, bool? deaf)
 	{
+		if (!IsConnected)
+		{
+			SetError("SET_VOICE_SETTINGS while disconnected");
+			return;
+		}
 		JsonObject args = new();
 		if (mute.HasValue)
 		{
@@ -124,6 +182,10 @@ public sealed class DiscordRpcService : IDisposable
 				// Pump must run during auth — otherwise AUTHORIZE/AUTHENTICATE replies are never read.
 				Task pumpTask = Task.Run(() => PumpAsync(sessionCts.Token), sessionCts.Token);
 				await EnsureAuthenticatedAsync(sessionCts.Token);
+				_authFailStreak = 0;
+				_forceConsent = false;
+				SetError(null);
+				Log("authenticated");
 				_ = Task.Run(() => PollLoopAsync(sessionCts.Token), sessionCts.Token);
 				RaiseState();
 				await pumpTask;
@@ -132,8 +194,11 @@ public sealed class DiscordRpcService : IDisposable
 			{
 				break;
 			}
-			catch
+			catch (Exception ex)
 			{
+				_authFailStreak++;
+				SetError(ex.Message);
+				Log($"session failed: {ex.Message}");
 			}
 			finally
 			{
@@ -150,7 +215,7 @@ public sealed class DiscordRpcService : IDisposable
 
 			try
 			{
-				await Task.Delay(2500, ct);
+				await Task.Delay(_forceConsent ? 400 : 2500, ct);
 			}
 			catch (OperationCanceledException)
 			{
@@ -169,6 +234,7 @@ public sealed class DiscordRpcService : IDisposable
 			{
 				pipe = new NamedPipeClientStream(".", $"discord-ipc-{i}", PipeDirection.InOut, PipeOptions.Asynchronous);
 				await pipe.ConnectAsync(400, ct);
+				Log($"pipe connected discord-ipc-{i}");
 				break;
 			}
 			catch
@@ -179,7 +245,7 @@ public sealed class DiscordRpcService : IDisposable
 		}
 		if (pipe == null)
 		{
-			throw new IOException("Discord IPC not found");
+			throw new IOException("Discord IPC not found (is Discord desktop running?)");
 		}
 
 		lock (_gate)
@@ -202,7 +268,7 @@ public sealed class DiscordRpcService : IDisposable
 
 	private async Task EnsureAuthenticatedAsync(CancellationToken ct)
 	{
-		if (!string.IsNullOrWhiteSpace(_accessToken))
+		if (!string.IsNullOrWhiteSpace(_accessToken) && !_forceConsent)
 		{
 			try
 			{
@@ -210,14 +276,18 @@ public sealed class DiscordRpcService : IDisposable
 				await PostAuthSetupAsync(ct);
 				return;
 			}
-			catch
+			catch (Exception ex)
 			{
-				// Invalid token is cleared inside AuthenticateAsync. If it remains,
-				// this was a transient IPC failure — reconnect later, do not re-prompt.
-				if (!string.IsNullOrWhiteSpace(_accessToken))
+				Log($"AUTHENTICATE failed: {ex.Message}");
+				// Invalid token is cleared inside AuthenticateAsync. If it remains after a
+				// few failures, drop it so AUTHORIZE can run.
+				if (!string.IsNullOrWhiteSpace(_accessToken) && _authFailStreak < 2)
 				{
 					throw;
 				}
+				_accessToken = null;
+				SaveToken(null);
+				Log("cleared access token after AUTHENTICATE failures");
 			}
 		}
 
@@ -233,7 +303,7 @@ public sealed class DiscordRpcService : IDisposable
 			if (string.IsNullOrWhiteSpace(code))
 			{
 				_authorizeBlockedUntilTicks = Environment.TickCount64 + (long)AuthorizeRetryCooldown.TotalMilliseconds;
-				throw new InvalidOperationException("Discord AUTHORIZE failed");
+				throw new InvalidOperationException("Discord AUTHORIZE returned no code");
 			}
 
 			string? token = await ExchangeTokenAsync(code, ct);
@@ -248,6 +318,7 @@ public sealed class DiscordRpcService : IDisposable
 			await AuthenticateAsync(token, ct);
 			await PostAuthSetupAsync(ct);
 			_authorizeBlockedUntilTicks = 0;
+			_forceConsent = false;
 		}
 		finally
 		{
@@ -262,9 +333,9 @@ public sealed class DiscordRpcService : IDisposable
 		{
 			await SubscribeVoiceChannelAsync(ct);
 		}
-		catch
+		catch (Exception ex)
 		{
-			// Voice channel subscribe is optional until the user joins VC.
+			Log($"voice subscribe skipped: {ex.Message}");
 		}
 	}
 
@@ -306,13 +377,48 @@ public sealed class DiscordRpcService : IDisposable
 
 	private async Task<string?> AuthorizeAsync(CancellationToken ct)
 	{
+		// prompt=none fails with ERROR when Discord has no prior consent. That used to
+		// throw out of SendCommandAsync and skip the real consent popup entirely.
+		if (!_forceConsent)
+		{
+			try
+			{
+				JsonNode? silent = await SendCommandAsync("AUTHORIZE", new JsonObject
+				{
+					["client_id"] = StreamKitClientId,
+					["scopes"] = ScopesArray(),
+					["prompt"] = "none"
+				}, ct, TimeSpan.FromSeconds(6));
+				string? silentCode = silent?["code"]?.GetValue<string>();
+				if (!string.IsNullOrWhiteSpace(silentCode))
+				{
+					Log("AUTHORIZE prompt=none ok");
+					return silentCode;
+				}
+			}
+			catch (Exception ex)
+			{
+				Log($"AUTHORIZE prompt=none: {ex.Message}");
+			}
+		}
+
+		Log("AUTHORIZE showing consent");
 		JsonNode? data = await SendCommandAsync("AUTHORIZE", new JsonObject
 		{
 			["client_id"] = StreamKitClientId,
-			["scopes"] = new JsonArray("rpc", "rpc.voice.read", "rpc.voice.write"),
-			["prompt"] = "none"
+			["scopes"] = ScopesArray()
 		}, ct, AuthorizeTimeout);
 		return data?["code"]?.GetValue<string>();
+	}
+
+	private static JsonArray ScopesArray()
+	{
+		JsonArray scopes = new();
+		foreach (string scope in AuthScopes)
+		{
+			scopes.Add(scope);
+		}
+		return scopes;
 	}
 
 	private async Task<string?> ExchangeTokenAsync(string code, CancellationToken ct)
@@ -330,6 +436,7 @@ public sealed class DiscordRpcService : IDisposable
 				string body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
 				if (!response.IsSuccessStatusCode)
 				{
+					Log($"token exchange HTTP {(int)response.StatusCode}: {TrimLog(body)}");
 					await Task.Delay(400 * (attempt + 1), ct).ConfigureAwait(false);
 					continue;
 				}
@@ -339,9 +446,11 @@ public sealed class DiscordRpcService : IDisposable
 				{
 					return token;
 				}
+				Log($"token exchange missing access_token: {TrimLog(body)}");
 			}
-			catch
+			catch (Exception ex)
 			{
+				Log($"token exchange error: {ex.Message}");
 				await Task.Delay(400 * (attempt + 1), ct).ConfigureAwait(false);
 			}
 		}
@@ -420,7 +529,15 @@ public sealed class DiscordRpcService : IDisposable
 			if (string.Equals(evt, "ERROR", StringComparison.OrdinalIgnoreCase))
 			{
 				string message = data?["message"]?.ToString() ?? "Discord RPC error";
-				tcs?.TrySetException(new InvalidOperationException(message));
+				int? code = null;
+				try
+				{
+					code = data?["code"]?.GetValue<int>();
+				}
+				catch
+				{
+				}
+				tcs?.TrySetException(new InvalidOperationException(code.HasValue ? $"[{code}] {message}" : message));
 			}
 			else
 			{
@@ -512,9 +629,17 @@ public sealed class DiscordRpcService : IDisposable
 		byte[] header = new byte[8];
 		BitConverter.TryWriteBytes(header.AsSpan(0, 4), opcode);
 		BitConverter.TryWriteBytes(header.AsSpan(4, 4), json.Length);
-		await pipe.WriteAsync(header, ct);
-		await pipe.WriteAsync(json, ct);
-		await pipe.FlushAsync(ct);
+		await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+		try
+		{
+			await pipe.WriteAsync(header, ct).ConfigureAwait(false);
+			await pipe.WriteAsync(json, ct).ConfigureAwait(false);
+			await pipe.FlushAsync(ct).ConfigureAwait(false);
+		}
+		finally
+		{
+			_writeLock.Release();
+		}
 	}
 
 	private async Task<JsonNode?> ReadFrameAsync(CancellationToken ct)
@@ -568,17 +693,25 @@ public sealed class DiscordRpcService : IDisposable
 		}
 	}
 
-	private static async Task WriteRawAsync(Stream stream, int opcode, byte[] body, CancellationToken ct)
+	private async Task WriteRawAsync(Stream stream, int opcode, byte[] body, CancellationToken ct)
 	{
 		byte[] header = new byte[8];
 		BitConverter.TryWriteBytes(header.AsSpan(0, 4), opcode);
 		BitConverter.TryWriteBytes(header.AsSpan(4, 4), body.Length);
-		await stream.WriteAsync(header, ct);
-		if (body.Length > 0)
+		await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+		try
 		{
-			await stream.WriteAsync(body, ct);
+			await stream.WriteAsync(header, ct).ConfigureAwait(false);
+			if (body.Length > 0)
+			{
+				await stream.WriteAsync(body, ct).ConfigureAwait(false);
+			}
+			await stream.FlushAsync(ct).ConfigureAwait(false);
 		}
-		await stream.FlushAsync(ct);
+		finally
+		{
+			_writeLock.Release();
+		}
 	}
 
 	private void ClearConnection()
@@ -605,10 +738,19 @@ public sealed class DiscordRpcService : IDisposable
 		IsSpeaking = false;
 	}
 
+	private void SetError(string? message)
+	{
+		_lastError = message;
+		RaiseState();
+	}
+
 	private void RaiseState() => StateChanged?.Invoke(this, EventArgs.Empty);
 
 	private static string TokenPath() =>
 		Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SoundTaskbar", "discord_rpc_token");
+
+	private static string LogPath() =>
+		Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SoundTaskbar", "discord_rpc.log");
 
 	private static string? LoadToken()
 	{
@@ -648,6 +790,26 @@ public sealed class DiscordRpcService : IDisposable
 		}
 	}
 
+	private static void Log(string message)
+	{
+		try
+		{
+			string path = LogPath();
+			string? dir = Path.GetDirectoryName(path);
+			if (!string.IsNullOrEmpty(dir))
+			{
+				Directory.CreateDirectory(dir);
+			}
+			File.AppendAllText(path, $"{DateTime.Now:HH:mm:ss.fff} {message}{Environment.NewLine}");
+		}
+		catch
+		{
+		}
+	}
+
+	private static string TrimLog(string body) =>
+		body.Length <= 240 ? body : body[..240] + "…";
+
 	public void Dispose()
 	{
 		if (_disposed)
@@ -666,6 +828,7 @@ public sealed class DiscordRpcService : IDisposable
 		ClearConnection();
 		_loopCts?.Dispose();
 		_sessionCts?.Dispose();
+		_writeLock.Dispose();
 		_http.Dispose();
 	}
 }

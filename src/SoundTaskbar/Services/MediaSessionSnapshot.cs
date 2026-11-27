@@ -33,6 +33,12 @@ public sealed class MediaSessionSnapshot
 
 	public TimeSpan Duration { get; init; }
 
+	/// <summary>Raw SMTC EndTime — grows on live even when seek-window length is stable.</summary>
+	public TimeSpan TimelineEnd { get; init; }
+
+	/// <summary>Raw SMTC MaxSeekTime — live head often advances here.</summary>
+	public TimeSpan TimelineMaxSeek { get; init; }
+
 	public BitmapImage? Artwork { get; init; }
 
 	public bool HasSession { get; init; }
