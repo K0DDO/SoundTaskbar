@@ -75,16 +75,16 @@ public sealed class WidgetTransitionTests
 	}
 
 	[Fact]
-	public void TwoPausedSessionsRemainSingle()
+	public void TwoPausedSessionsUsePausedPlayGeometry()
 	{
 		WidgetState state = WidgetStatePlanner.Plan(
 			Session("primary", playing: false),
 			Session("side", playing: false),
 			lyricsMode: false);
 
-		Assert.Equal(WidgetMode.Single, state.Mode);
-		Assert.Equal(RightChipBase.Single, state.RightBase);
-		Assert.Null(state.Left);
+		Assert.Equal(WidgetMode.PausedPlay, state.Mode);
+		Assert.Equal(RightChipBase.PausedPlay, state.RightBase);
+		Assert.Equal("side", state.Left?.SessionKey);
 	}
 
 	[Fact]
@@ -282,6 +282,47 @@ public sealed class WidgetTransitionTests
 
 		Assert.Equal(latest, coordinator.Committed);
 		Assert.Equal(2, plans.Count);
+	}
+
+	[Fact]
+	public void PlayPlaySameStateSkipsSnapWhenAnimationsOff()
+	{
+		WidgetState playPlay = Pair("side", ChipPlayback.Playing, "primary", ChipPlayback.Playing);
+
+		TransitionPlan plan = WidgetTransitionResolver.Resolve(
+			playPlay,
+			new TransitionRequest(playPlay, TransitionIntent.StateChanged, Animate: false));
+
+		Assert.True(plan.IsEmpty);
+	}
+
+	[Fact]
+	public async Task CoordinatorAppliesStateChangedFollowUpAfterDemote()
+	{
+		var releaseDemote = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var startedDemote = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var plans = new List<TransitionPlan>();
+		WidgetState pausedPlay = Pair("side", ChipPlayback.Paused, "primary", ChipPlayback.Playing);
+		WidgetState playPlay = Pair("side", ChipPlayback.Playing, "primary", ChipPlayback.Playing);
+		var coordinator = new TransitionCoordinator(playPlay, async plan =>
+		{
+			plans.Add(plan);
+			if (plan.Intent == TransitionIntent.Demote)
+			{
+				startedDemote.SetResult();
+				await releaseDemote.Task;
+			}
+		});
+
+		Task pump = coordinator.RequestAsync(new TransitionRequest(pausedPlay, TransitionIntent.Demote));
+		await startedDemote.Task;
+		_ = coordinator.RequestAsync(new TransitionRequest(playPlay, TransitionIntent.StateChanged));
+		releaseDemote.SetResult();
+		await pump;
+
+		Assert.Equal(playPlay, coordinator.Committed);
+		Assert.Contains(plans, p => p.Intent == TransitionIntent.Demote);
+		Assert.Contains(plans, p => p.To == playPlay && p.Intent == TransitionIntent.StateChanged);
 	}
 
 	private static MediaSessionSnapshot Session(string key, bool playing) => new()

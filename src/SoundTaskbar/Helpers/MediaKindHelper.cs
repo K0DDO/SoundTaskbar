@@ -126,6 +126,43 @@ internal static class MediaKindHelper
 	public static bool IsBrowserAppId(string? appId) =>
 		IsBrowser((appId ?? string.Empty).ToLowerInvariant());
 
+	/// <summary>
+	/// Firefox SMTC often reports the installer AppUserModelID <c>308046B0AF4A39CB</c>
+	/// instead of <c>firefox.exe</c> — treat that hash (and mozilla.* ids) as Firefox.
+	/// </summary>
+	public static bool IsFirefoxAppId(string? appId)
+	{
+		string id = (appId ?? string.Empty).Trim().ToLowerInvariant();
+		if (id.Length == 0)
+		{
+			return false;
+		}
+		return ContainsAny(id, "firefox", "mozilla", "308046b0af4a39cb", "org.mozilla");
+	}
+
+	/// <summary>Extra WASAPI/process needles when SMTC AppId is not the exe name.</summary>
+	public static void AddProcessMatchAliases(string? appId, System.Collections.Generic.ISet<string> tokens)
+	{
+		if (tokens == null || string.IsNullOrWhiteSpace(appId))
+		{
+			return;
+		}
+		if (IsFirefoxAppId(appId))
+		{
+			tokens.Add("firefox");
+		}
+		string id = appId.Trim().ToLowerInvariant();
+		// SMTC sometimes reports "Chrome" / "MSEdge" without .exe
+		if (id is "chrome" or "google chrome")
+		{
+			tokens.Add("chrome");
+		}
+		if (ContainsAny(id, "msedge", "microsoftedge") || id is "edge" or "msedge")
+		{
+			tokens.Add("msedge");
+		}
+	}
+
 	public static bool IsStreamingAppId(string? appId) =>
 		ContainsAny(
 			(appId ?? string.Empty).ToLowerInvariant(),
@@ -187,7 +224,8 @@ internal static class MediaKindHelper
 		IsTelegramAppId(appId);
 
 	private static bool IsBrowser(string id) =>
-		ContainsAny(id, "chrome", "msedge", "microsoftedge", "firefox", "mozilla", "opera", "brave", "vivaldi");
+		ContainsAny(id, "chrome", "msedge", "microsoftedge", "firefox", "mozilla", "308046b0af4a39cb", "org.mozilla", "opera", "brave", "vivaldi")
+		|| id is "chrome" or "edge" or "msedge";
 
 	private static bool ContainsAny(string value, params string[] needles)
 	{

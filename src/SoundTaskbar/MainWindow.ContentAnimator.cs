@@ -20,7 +20,8 @@ public partial class MainWindow : IContentAnimator
 
 	void IContentAnimator.CancelTrackSkip() => OnTrackSkipCancelled(this, System.EventArgs.Empty);
 
-	void IContentAnimator.ChangeLyricsLine() => OnLyricsLineChanging(this, System.EventArgs.Empty);
+	void IContentAnimator.ChangeLyricsLine() =>
+		OnLyricsLineChanging(this, Abstractions.LyricsLineChangingEventArgs.Full);
 
 	void IContentAnimator.StopLyricsCube(bool removeGhost) => StopLyricsCube(removeGhost);
 

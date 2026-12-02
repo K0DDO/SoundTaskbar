@@ -55,13 +55,15 @@ public static class WidgetStatePlanner
 			return new WidgetState(WidgetMode.LyricsPlay, RightChipBase.PlayPlay, left, right);
 		}
 
-		if (side == null || !side.HasSession || !right.IsPlaying)
+		// Exactly three geometry families:
+		// Single | PausedPlay (paused+play / paused+paused) | PlayPlay (play+play / lyrics above).
+		if (side == null || !side.HasSession)
 		{
 			return new WidgetState(WidgetMode.Single, RightChipBase.Single, null, right);
 		}
 
 		ChipState leftMedia = MediaChip(side, ChipSlot.Left);
-		bool playPlay = leftMedia.IsPlaying;
+		bool playPlay = leftMedia.IsPlaying && right.IsPlaying;
 		return new WidgetState(
 			playPlay ? WidgetMode.PlayPlay : WidgetMode.PausedPlay,
 			playPlay ? RightChipBase.PlayPlay : RightChipBase.PausedPlay,
@@ -96,7 +98,7 @@ public static class WidgetStatePlanner
 			return new WidgetState(WidgetMode.LyricsPlay, RightChipBase.PlayPlay, left, right);
 		}
 
-		if (side == null || !right.IsPlaying)
+		if (side == null)
 		{
 			return new WidgetState(WidgetMode.Single, RightChipBase.Single, null, right);
 		}
@@ -105,7 +107,7 @@ public static class WidgetStatePlanner
 			side.SessionKey,
 			ChipSlot.Left,
 			side.IsPlaying ? ChipPlayback.Playing : ChipPlayback.Paused);
-		bool playPlay = leftMedia.IsPlaying;
+		bool playPlay = leftMedia.IsPlaying && right.IsPlaying;
 		return new WidgetState(
 			playPlay ? WidgetMode.PlayPlay : WidgetMode.PausedPlay,
 			playPlay ? RightChipBase.PlayPlay : RightChipBase.PausedPlay,

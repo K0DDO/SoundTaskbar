@@ -26,6 +26,10 @@ public sealed class MediaTimelinePipeline : IMediaTimelinePipeline
 
 	private TimelineUiState _current = new("0:00 / 0:00", 0.0, TimeSpan.Zero, TimeSpan.Zero, false);
 
+	private bool _scrubbing;
+
+	private TimeSpan _scrubPosition;
+
 	public MediaTimelinePipeline(MediaTimelineOptions options)
 		: this(options, new LiveHeadTracker())
 	{
@@ -66,6 +70,8 @@ public sealed class MediaTimelinePipeline : IMediaTimelinePipeline
 
 	public bool SeekAnimating => _clock.SeekAnimating;
 
+	public bool IsScrubbing => _scrubbing;
+
 	public void OnSample(in TimelineSample sample, bool? clockPlaying = null)
 	{
 		NormalizedTimeline n = _normalizer.Normalize(sample.Position, sample.Duration, sample.End, sample.MaxSeek, sample.Playing);
@@ -86,6 +92,18 @@ public sealed class MediaTimelinePipeline : IMediaTimelinePipeline
 
 		// Clamp: VOD → duration; live → only above the (extrapolated) head, never to a stale duration.
 		TimeSpan reported = ClampPosition(n.Position, n.Duration, live);
+
+		if (_scrubbing)
+		{
+			// Keep duration / live head fresh, but never move the scrubbed playhead.
+			if (n.Duration > TimeSpan.Zero)
+			{
+				_clock.Duration = n.Duration;
+			}
+			_clock.LiveMode = live;
+			Publish(_scrubPosition);
+			return;
+		}
 
 		bool rewound = false;
 		if (live)
@@ -108,6 +126,11 @@ public sealed class MediaTimelinePipeline : IMediaTimelinePipeline
 
 	public void OnUiTick()
 	{
+		if (_scrubbing)
+		{
+			Publish(_scrubPosition);
+			return;
+		}
 		Publish(EstimatePosition());
 	}
 
@@ -136,6 +159,31 @@ public sealed class MediaTimelinePipeline : IMediaTimelinePipeline
 			_clock.SeekGuardUntil = _clock.NowSeconds + seekGuardSeconds;
 		}
 		Publish(position);
+	}
+
+	public void BeginScrub(TimeSpan position)
+	{
+		_scrubbing = true;
+		_scrubPosition = ClampPosition(position, _clock.Duration, _live.Active);
+		_clock.SetAnchor(_scrubPosition, playing: false);
+		Publish(_scrubPosition);
+	}
+
+	public void UpdateScrub(TimeSpan position)
+	{
+		if (!_scrubbing)
+		{
+			BeginScrub(position);
+			return;
+		}
+		_scrubPosition = ClampPosition(position, _clock.Duration, _live.Active);
+		_clock.SetAnchor(_scrubPosition, playing: false);
+		Publish(_scrubPosition);
+	}
+
+	public void EndScrub()
+	{
+		_scrubbing = false;
 	}
 
 	public void Freeze()

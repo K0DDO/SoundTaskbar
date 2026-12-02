@@ -114,7 +114,7 @@ public interface IMediaOrchestrator : IWidgetStateSource, IDisposable
 
 	event EventHandler? TrackSkipCancelled;
 
-	event EventHandler? LyricsLineChanging;
+	event EventHandler<LyricsLineChangingEventArgs>? LyricsLineChanging;
 
 	event EventHandler? LyricsTrackRefreshing;
 

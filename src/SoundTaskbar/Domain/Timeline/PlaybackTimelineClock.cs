@@ -106,13 +106,8 @@ public sealed class PlaybackTimelineClock : ITimelineClock
 
 		if (_seekGuardEnabled && now < SeekGuardUntil)
 		{
-			TimeSpan guardEstimate = EstimateNow();
-			if (Math.Abs((reported - guardEstimate).TotalSeconds) <= 2.0)
-			{
-				SeekAnimating = false;
-				SetAnchor(reported, playing);
-				return true;
-			}
+			// Hard hold after scrub/seek. Adopting "nearby" SMTC reports (±2s) used to staircase
+			// through Spotify's intermediate positions → multi-stutter / audio chirps.
 			return false;
 		}
 

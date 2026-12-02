@@ -59,6 +59,18 @@ public interface IMediaTimelinePipeline
 	/// <summary>Hard-set the local clock (e.g. restart-current-track) and optionally guard against stale SMTC.</summary>
 	void JumpTo(TimeSpan position, bool playing, double seekGuardSeconds = 0.0);
 
+	/// <summary>True while the user is dragging the progress bar (UI frozen at scrub position).</summary>
+	bool IsScrubbing { get; }
+
+	/// <summary>Freeze the bar/time under the finger; SMTC samples and UI ticks cannot move it.</summary>
+	void BeginScrub(TimeSpan position);
+
+	/// <summary>Move the frozen scrub position (still ignoring SMTC).</summary>
+	void UpdateScrub(TimeSpan position);
+
+	/// <summary>Release the scrub freeze so the clock follows playback again.</summary>
+	void EndScrub();
+
 	/// <summary>Stop the local clock at its last anchor.</summary>
 	void Freeze();
 

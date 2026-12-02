@@ -95,9 +95,33 @@ internal static class NativeMethods
     [DllImport("gdi32.dll")]
     public static extern IntPtr CreateRectRgn(int x1, int y1, int x2, int y2);
 
+    public const int RGN_OR = 2;
+
+    [DllImport("gdi32.dll")]
+    public static extern int CombineRgn(IntPtr hrgnDest, IntPtr hrgnSrc1, IntPtr hrgnSrc2, int fnCombineMode);
+
     [DllImport("user32.dll")]
     public static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
 
     [DllImport("gdi32.dll")]
     public static extern bool DeleteObject(IntPtr hObject);
+
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+
+    public const int REG_NOTIFY_CHANGE_NAME = 0x00000001;
+    public const int REG_NOTIFY_CHANGE_LAST_SET = 0x00000004;
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    public static extern int RegNotifyChangeKeyValue(
+        IntPtr hKey,
+        bool bWatchSubtree,
+        int dwNotifyFilter,
+        IntPtr hEvent,
+        bool fAsynchronous);
 }

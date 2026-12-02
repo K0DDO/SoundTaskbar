@@ -100,12 +100,15 @@ public sealed class AppVolumeService : Abstractions.IAppVolumeGateway
 			{
 				return AppVolumeState.Missing;
 			}
+			ReadMaster(out float masterVolume, out bool masterMuted);
 			return new AppVolumeState(
 				Found: true,
 				audioSessionControl.SimpleAudioVolume.Volume,
 				audioSessionControl.SimpleAudioVolume.Mute,
 				Math.Clamp(num2, 0f, 1f),
-				anyActive);
+				anyActive,
+				masterVolume,
+				masterMuted);
 		}
 	}
 
@@ -357,6 +360,27 @@ public sealed class AppVolumeService : Abstractions.IAppVolumeGateway
 		}
 	}
 
+	private void ReadMaster(out float volume, out bool muted)
+	{
+		volume = 1f;
+		muted = false;
+		if (_device == null)
+		{
+			return;
+		}
+		try
+		{
+			AudioEndpointVolume endpoint = _device.AudioEndpointVolume;
+			volume = Math.Clamp(endpoint.MasterVolumeLevelScalar, 0f, 1f);
+			muted = endpoint.Mute;
+		}
+		catch
+		{
+			volume = 1f;
+			muted = false;
+		}
+	}
+
 	private bool TrySetVolumeByCachedPids(string appId, float volume)
 	{
 		if (!_sessionPidCache.TryGetValue(appId, out (int[] Pids, long Ticks) entry)
@@ -492,6 +516,7 @@ public sealed class AppVolumeService : Abstractions.IAppVolumeGateway
 		{
 			AddToken(hashSet, text5.Split('.')[^1]);
 		}
+		Helpers.MediaKindHelper.AddProcessMatchAliases(appId, hashSet);
 		return hashSet.ToArray();
 	}
 

@@ -153,7 +153,9 @@ internal static class AppIconLoader
 		{
 			return "msedge";
 		}
-		if (appIdLower.Contains("firefox", StringComparison.Ordinal))
+		if (MediaKindHelper.IsFirefoxAppId(appIdLower)
+		    || appIdLower.Contains("firefox", StringComparison.Ordinal)
+		    || appIdLower.Contains("308046b0af4a39cb", StringComparison.Ordinal))
 		{
 			return "firefox";
 		}

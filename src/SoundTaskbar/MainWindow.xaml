@@ -246,7 +246,21 @@
                       <ColumnDefinition Width="*" />
                       <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <ProgressBar Name="ChipProgressBar" Height="2" Minimum="0" Maximum="1" Foreground="{DynamicResource ProgressAccentBrush}" Background="{DynamicResource ProgressTrackBrush}" BorderThickness="0" VerticalAlignment="Center" Value="{Binding Progress, Mode=OneWay}" />
+                    <Grid Height="14" VerticalAlignment="Center" Background="Transparent" PreviewMouseLeftButtonDown="OnChipProgressSeek">
+                      <Grid.Style>
+                        <Style TargetType="Grid">
+                          <Setter Property="Cursor" Value="Arrow" />
+                          <Setter Property="IsHitTestVisible" Value="False" />
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding CanScrubProgress}" Value="True">
+                              <Setter Property="Cursor" Value="Hand" />
+                              <Setter Property="IsHitTestVisible" Value="True" />
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </Grid.Style>
+                      <ProgressBar Name="ChipProgressBar" Height="2" Minimum="0" Maximum="1" Foreground="{DynamicResource ProgressAccentBrush}" Background="{DynamicResource ProgressTrackBrush}" BorderThickness="0" VerticalAlignment="Center" IsHitTestVisible="False" Value="{Binding Progress, Mode=OneWay}" />
+                    </Grid>
                     <Grid Name="ChipTimeTextHost" Column="1" Height="10" ClipToBounds="True" VerticalAlignment="Center">
                       <TextBlock Name="ChipTimeText" Margin="4,0,0,0" VerticalAlignment="Center" Foreground="#C8CDD6" FontSize="8" Text="{Binding TimeText}" />
                     </Grid>
@@ -274,7 +288,6 @@
         <Grid Name="WidgetContent" VerticalAlignment="Center">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="Auto" />
@@ -359,7 +372,21 @@
                       <ColumnDefinition Width="*" />
                       <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <ProgressBar Name="ProgressBar" Height="2" Minimum="0" Maximum="1" Foreground="{DynamicResource ProgressAccentBrush}" Background="{DynamicResource ProgressTrackBrush}" BorderThickness="0" VerticalAlignment="Center" Value="{Binding Progress, Mode=OneWay}" />
+                    <Grid Height="14" VerticalAlignment="Center" Background="Transparent" PreviewMouseLeftButtonDown="OnPrimaryProgressSeek">
+                      <Grid.Style>
+                        <Style TargetType="Grid">
+                          <Setter Property="Cursor" Value="Arrow" />
+                          <Setter Property="IsHitTestVisible" Value="False" />
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding CanScrubProgress}" Value="True">
+                              <Setter Property="Cursor" Value="Hand" />
+                              <Setter Property="IsHitTestVisible" Value="True" />
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </Grid.Style>
+                      <ProgressBar Name="ProgressBar" Height="2" Minimum="0" Maximum="1" Foreground="{DynamicResource ProgressAccentBrush}" Background="{DynamicResource ProgressTrackBrush}" BorderThickness="0" VerticalAlignment="Center" IsHitTestVisible="False" Value="{Binding Progress, Mode=OneWay}" />
+                    </Grid>
                     <Grid Name="TimeTextHost" Column="1" Height="10" ClipToBounds="True" VerticalAlignment="Center">
                       <TextBlock Name="TimeText" Margin="4,0,0,0" VerticalAlignment="Center" Foreground="#C8CDD6" FontSize="8" Text="{Binding TimeText}" />
                     </Grid>
@@ -431,64 +458,66 @@
               </Button>
             </Grid>
           </StackPanel>
-          <StackPanel Name="DiscordHost" Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center"
-                      DataContext="{Binding Discord}" Visibility="{Binding IsVisible, Converter={StaticResource BoolToVisibilityConverter}}">
-            <Border Name="DiscordDivider" Width="16.5" Height="28" Background="#00FFFFFF" VerticalAlignment="Center" Margin="4,0,0,0">
-              <Border Width="2.5" Height="28" CornerRadius="1.25" Background="#AAFFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
-            </Border>
-            <Grid Name="DiscordMicHost" Width="26" Height="36" ClipToBounds="True" VerticalAlignment="Center">
-              <Button Name="DiscordMicButton" Width="26" Height="36" MinHeight="36" Padding="0"
-                      HorizontalAlignment="Stretch" Style="{StaticResource CompactMediaButton}"
-                      FontFamily="Segoe MDL2 Assets" FontSize="11" Command="{Binding ToggleMuteCommand}"
-                      Content="{Binding MuteGlyph}" ToolTip="{Binding RpcStatusText}" />
-            </Grid>
-            <Grid Name="DiscordDeafenHost" Width="26" Height="36" ClipToBounds="True" VerticalAlignment="Center">
-              <Button Name="DiscordDeafenButton" Width="26" Height="36" MinHeight="36" Padding="0"
-                      HorizontalAlignment="Stretch" Style="{StaticResource CompactMediaButton}"
-                      FontFamily="Segoe MDL2 Assets" FontSize="11" Command="{Binding ToggleDeafenCommand}"
-                      Content="{Binding DeafenGlyph}" Foreground="{Binding DeafenBrush}" ToolTip="{Binding RpcStatusText}" />
-            </Grid>
-            <!-- Primary-chip volume: slider grows left, speaker stays pinned on the right. -->
-            <Grid Name="DiscordVolumeHost" Width="26" Height="36" ClipToBounds="True" VerticalAlignment="Center">
-              <StackPanel Name="DiscordVolumePanel" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                <Slider Name="DiscordVolumeSlider" Width="50" Margin="0,0,2,0" Opacity="0" IsHitTestVisible="False"
-                        Style="{StaticResource VolumeSlider}" IsEnabled="{Binding CanControlVolume}"
-                        Value="{Binding DiscordAppVolume, Mode=TwoWay}" />
-                <Button Name="DiscordVolumeButton" Width="26" Height="36" MinHeight="36" Padding="0"
-                        VerticalAlignment="Center" IsEnabled="{Binding CanControlVolume}" ToolTip="Discord volume">
-                  <FrameworkElement.Style>
-                    <Style BasedOn="{StaticResource CompactMediaButton}" TargetType="{x:Type Button}">
-                      <Setter Property="Width" Value="26" />
-                      <Setter Property="Height" Value="36" />
-                      <Setter Property="MinHeight" Value="36" />
-                      <Setter Property="FontSize" Value="10" />
-                      <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
-                      <Setter Property="Padding" Value="0,1,0,0" />
-                      <Setter Property="Content" Value="{Binding VolumeGlyph}" />
-                      <Setter Property="Command" Value="{Binding ToggleVolumeCommand}" />
-                      <Setter Property="Foreground" Value="#F2F4F7" />
-                      <Style.Triggers>
-                        <DataTrigger Value="True" Binding="{Binding IsVolumeEditorOpen}">
-                          <Setter Property="Content" Value="{Binding AppMuteGlyph}" />
-                          <Setter Property="Command" Value="{Binding ToggleAppMuteCommand}" />
-                        </DataTrigger>
-                        <MultiDataTrigger>
-                          <MultiDataTrigger.Conditions>
-                            <Condition Value="True" Binding="{Binding IsVolumeEditorOpen}" />
-                            <Condition Value="True" Binding="{Binding IsEffectivelyMuted}" />
-                          </MultiDataTrigger.Conditions>
-                          <Setter Property="Foreground" Value="#EF4444" />
-                        </MultiDataTrigger>
-                      </Style.Triggers>
-                    </Style>
-                  </FrameworkElement.Style>
-                </Button>
-              </StackPanel>
-            </Grid>
-          </StackPanel>
         </Grid>
         <Canvas Name="SwapOverlay" IsHitTestVisible="False" ClipToBounds="True" />
       </Grid>
+    </Border>
+    <!-- Separate host so centered taskbar can park Discord by the tray while media sits left of Start. -->
+    <Border Name="DiscordRoot" Height="48" Padding="2,2" BorderThickness="0" Background="#00FFFFFF"
+            DataContext="{Binding Discord}" Visibility="{Binding IsVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+      <StackPanel Name="DiscordHost" Orientation="Horizontal" VerticalAlignment="Center">
+        <Border Name="DiscordDivider" Width="16.5" Height="28" Background="#00FFFFFF" VerticalAlignment="Center" Margin="4,0,0,0">
+          <Border Width="2.5" Height="28" CornerRadius="1.25" Background="#AAFFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
+        </Border>
+        <Grid Name="DiscordMicHost" Width="26" Height="36" ClipToBounds="True" VerticalAlignment="Center">
+          <Button Name="DiscordMicButton" Width="26" Height="36" MinHeight="36" Padding="0"
+                  HorizontalAlignment="Stretch" Style="{StaticResource CompactMediaButton}"
+                  FontFamily="Segoe MDL2 Assets" FontSize="11" Command="{Binding ToggleMuteCommand}"
+                  Content="{Binding MuteGlyph}" ToolTip="{Binding RpcStatusText}" />
+        </Grid>
+        <Grid Name="DiscordDeafenHost" Width="26" Height="36" ClipToBounds="True" VerticalAlignment="Center">
+          <Button Name="DiscordDeafenButton" Width="26" Height="36" MinHeight="36" Padding="0"
+                  HorizontalAlignment="Stretch" Style="{StaticResource CompactMediaButton}"
+                  FontFamily="Segoe MDL2 Assets" FontSize="11" Command="{Binding ToggleDeafenCommand}"
+                  Content="{Binding DeafenGlyph}" Foreground="{Binding DeafenBrush}" ToolTip="{Binding RpcStatusText}" />
+        </Grid>
+        <Grid Name="DiscordVolumeHost" Width="26" Height="36" ClipToBounds="True" VerticalAlignment="Center">
+          <StackPanel Name="DiscordVolumePanel" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+            <Slider Name="DiscordVolumeSlider" Width="50" Margin="0,0,2,0" Opacity="0" IsHitTestVisible="False"
+                    Style="{StaticResource VolumeSlider}" IsEnabled="{Binding CanControlVolume}"
+                    Value="{Binding DiscordAppVolume, Mode=TwoWay}" />
+            <Button Name="DiscordVolumeButton" Width="26" Height="36" MinHeight="36" Padding="0"
+                    VerticalAlignment="Center" IsEnabled="{Binding CanControlVolume}" ToolTip="Discord volume">
+              <FrameworkElement.Style>
+                <Style BasedOn="{StaticResource CompactMediaButton}" TargetType="{x:Type Button}">
+                  <Setter Property="Width" Value="26" />
+                  <Setter Property="Height" Value="36" />
+                  <Setter Property="MinHeight" Value="36" />
+                  <Setter Property="FontSize" Value="10" />
+                  <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
+                  <Setter Property="Padding" Value="0,1,0,0" />
+                  <Setter Property="Content" Value="{Binding VolumeGlyph}" />
+                  <Setter Property="Command" Value="{Binding ToggleVolumeCommand}" />
+                  <Setter Property="Foreground" Value="#F2F4F7" />
+                  <Style.Triggers>
+                    <DataTrigger Value="True" Binding="{Binding IsVolumeEditorOpen}">
+                      <Setter Property="Content" Value="{Binding AppMuteGlyph}" />
+                      <Setter Property="Command" Value="{Binding ToggleAppMuteCommand}" />
+                    </DataTrigger>
+                    <MultiDataTrigger>
+                      <MultiDataTrigger.Conditions>
+                        <Condition Value="True" Binding="{Binding IsVolumeEditorOpen}" />
+                        <Condition Value="True" Binding="{Binding IsEffectivelyMuted}" />
+                      </MultiDataTrigger.Conditions>
+                      <Setter Property="Foreground" Value="#EF4444" />
+                    </MultiDataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </FrameworkElement.Style>
+            </Button>
+          </StackPanel>
+        </Grid>
+      </StackPanel>
     </Border>
   </Canvas>
 </Window>

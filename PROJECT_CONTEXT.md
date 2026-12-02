@@ -87,22 +87,26 @@ Helpers/                   LiveTimeline, DeferredAppVolume, MediaKindHelper, …
 - Cold start: `_layoutReady` после `SettleColdStartLayout` (2× Loaded).
 - Геометрия правого chip имеет только `Single`, `PausedPlay`, `PlayPlay` (`RightChipBase`); других базовых состояний нет.
 - Левый chip — отдельное дополнение: сначала transition приходит в нужный right base, затем показывает дополнение.
-- Две paused-сессии не создают отдельный layout: остаётся `Single`.
+- Ровно три геометрии: `Single` (play|paused), `PausedPlay` (paused+play **или** paused+paused, одни ширины), `PlayPlay` (play+play / lyrics+play). Других положений нет.
 - **Временно:** структурные анимации блоков отключены (`SnapBlockLayout`, `Animate: false`).
 - Content-анимации работают: divider cube-swap, track-skip cube/slide, timeline slash-morph, lyrics line rise.
 - Ширины как в релизе **v0.2.0**: single=310, pause+play primary=282, play+play primary=250; lyrics+play = play+play.
 - Переходы режимов: PresentationState всегда enqueue в coordinator (не дропается); shell width форсится по `WidgetMode`; video-notice авто-закрытие через ~2.2s.
 - SoftResize parked chip мгновенный. Volume slider и collapse имени/времени синхронизированы.
-- Live/stream: общий `Domain/Timeline` pipeline (primary+side); wall-clock head; без snap-back на stale SMTC Position; у края `live`, иначе `-{lag}`.
+- Compact left volume (paused+play): margins анимируются вместе с width (не snap); ParkedHost pinned — динамик не дёргается при открытии.
+- Live/stream: общий `Domain/Timeline` pipeline (primary+side); wall-clock head; без snap-back на stale SMTC Position; у края `live`, иначе `-{lag}`. Таймбар в live не scrub'ится (`CanScrubProgress`).
 - Пауза ≥1 мин → chip скрывается до следующего Play (`_hiddenUntilPlay`); иначе блок не пропадает.
 - OOP швы: gateways + composition root; volume/lyrics/timeline/orchestrator/content/transition/chip interfaces.
 - play+play→pause+play: `SnapParkedChipAgainstDivider` сжимает host и Right-align к divider.
 - Prev/next: `PollTrackSkipAsync` fire-and-forget — нет cooldown от `RelayCommand._isRunning`.
+- Rapid skip: `_captureEpoch` на каждом `ArmTrackSkip` — stale `CaptureAllFullAsync` не Apply'ится; sticky art сбрасывается при смене track key.
+- Firefox SMTC AppId = `308046B0AF4A39CB` (не firefox.exe): `IsFirefoxAppId` / browser / icon / volume alias → process `firefox`.
 - Cold start / restart: SMTC `GetSessions` poll + WASAPI `IsActive`/peak → audible apps видны без pause/play.
 - Lyrics fetch/display restored to working `29499da` behavior (lrclib get/search + plain fallback, 80ms line lead); LRU cache + nav prefetch kept on top.
 - Lyrics cache: never downgrade good entry; recover empty from cache; skip-history neighbour only.
-- Discord strip (когда процесс Discord запущен + галка «Отображать Discord»): справа от media через divider; mute mic / deafen / speak VU / Discord volume (exe + PTB/Canary); shell += `DiscordViewModel.Chrome`. Без медиа-сессий strip остаётся один (`ApplyDiscordOnlyLayout`, media chrome Collapsed). RPC = StreamKit client `207646673902501888` + overlay token. AUTHORIZE: `prompt=none` ловит ERROR и падает в consent (раньше throw обрывал popup). Мёртвый token сбрасывается после fail streak / NudgeAuthorize. Write frames сериализованы (`_writeLock`). Лог: `%LocalAppData%\SoundTaskbar\discord_rpc.log`.
-- play+play→pause+play demote: hold freeze `IsPlaying` + suppress PresentationState; commit ролей в `OnPlayPlayDemoting`; Demote pending не перекрывается StateChanged до settle; `SnapBlockLayout(Single)` всегда прячет parked (не pair); `ApplyPrimary` notifies PresentationState после `IsPlaying`.
+- Discord strip (когда процесс Discord запущен + галка «Отображать Discord»): отдельный `DiscordRoot` на Canvas. **Centered taskbar** (`TaskbarAl=1`): dual `SetWindowRgn` — media (+lyrics) слева от Start/cluster, Discord у трея; divider скрыт. **Left-aligned**: media+Discord рядом слева от трея (как раньше). Без медиа — только Discord у трея. RPC = StreamKit client `207646673902501888` + overlay token. AUTHORIZE: `prompt=none` → consent. Лог: `%LocalAppData%\SoundTaskbar\discord_rpc.log`.
+- play+play→pause+play demote: hold freeze `IsPlaying` + suppress PresentationState; commit ролей в `OnPlayPlayDemoting`; StateChanged во время Demote коалесцится в `_followUp` (не дропается) — иначе play+play залипал как paused+play; после demote coerce только `Single→PausedPlay`, не `PlayPlay→PausedPlay`; `SnapBlockLayout(Single)` всегда прячет parked (не pair); `ApplyPrimary` notifies PresentationState после `IsPlaying`.
+- paused+play→play+play: side Toggle не крадёт `_primarySessionKey` (иначе swap + compact left); `SealPlayPlaySideExpand` сразу после SyncCollection; PlayPlay expand repair только при `Mode==PlayPlay && !IsPlayPlay` (не Snap на каждый poll); SyncCollection сбрасывает ExpandProgress при collapse expand.
 
 ### Perf (сделано в аудите)
 
@@ -138,7 +142,7 @@ Helpers/                   LiveTimeline, DeferredAppVolume, MediaKindHelper, …
 
 ## Следующие шаги
 
-1. Регрессия после OOP: live rewind lag, volume/Discord, lyrics, play+play demote.
-2. Вынести ApplyAll/demote из MediaViewModel в отдельный MediaSessionOrchestrator (сейчас façade).
-3. Вернуть структурные анимации блоков строго по матрице (сейчас полный snap).
-4. Перевести content-clocks swap/track-skip на общий `MotionClock`.
+1. Регрессия centered-split: left-of-Start media + tray Discord; left-aligned fallback; Start HWND probe.
+2. Регрессия после OOP: live rewind lag, volume/Discord, lyrics, play+play demote.
+3. Вынести ApplyAll/demote из MediaViewModel в отдельный MediaSessionOrchestrator (сейчас façade).
+4. Вернуть структурные анимации блоков строго по матрице (сейчас полный snap).

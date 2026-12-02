@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media.Imaging;
@@ -20,11 +21,19 @@ public sealed class MediaSessionService : Abstractions.IMediaSessionGateway
 
 	private readonly Dictionary<string, GlobalSystemMediaTransportControlsSession> _sessions = new Dictionary<string, GlobalSystemMediaTransportControlsSession>(StringComparer.OrdinalIgnoreCase);
 
+	private readonly SemaphoreSlim _seekGate = new SemaphoreSlim(1, 1);
+
 	private GlobalSystemMediaTransportControlsSessionManager? _manager;
 
 	private string? _focusedKey;
 
 	private bool _disposed;
+
+	private string? _lastSeekSessionKey;
+
+	private TimeSpan _lastSeekTarget;
+
+	private long _lastSeekMs;
 
 	public string? FocusedKey
 	{
@@ -253,16 +262,65 @@ public sealed class MediaSessionService : Abstractions.IMediaSessionGateway
 		{
 			return false;
 		}
-		TimeSpan target = snapshot.Position + delta;
-		if (target < TimeSpan.Zero)
+		return await SeekToAsync(snapshot.Position + delta, snapshot.SessionKey);
+	}
+
+	public async Task<bool> SeekToAsync(TimeSpan position, string? sessionKey = null)
+	{
+		MediaSessionSnapshot snapshot = Capture(sessionKey);
+		if (!snapshot.HasSession || !snapshot.CanSeek)
 		{
-			target = TimeSpan.Zero;
+			return false;
 		}
-		if (snapshot.Duration > TimeSpan.Zero && target > snapshot.Duration)
+		TimeSpan target = position < TimeSpan.Zero ? TimeSpan.Zero : position;
+		TimeSpan max = snapshot.Duration;
+		if (snapshot.TimelineMaxSeek > max)
 		{
-			target = snapshot.Duration;
+			max = snapshot.TimelineMaxSeek;
 		}
-		return await InvokeAsync(snapshot.SessionKey, (GlobalSystemMediaTransportControlsSession s) => s.TryChangePlaybackPositionAsync(target.Ticks).AsTask());
+		if (snapshot.TimelineEnd > max)
+		{
+			max = snapshot.TimelineEnd;
+		}
+		if (max > TimeSpan.Zero && target > max)
+		{
+			target = max;
+		}
+
+		long now = Environment.TickCount64;
+		// Drop near-duplicate seeks — Spotify chirps when TryChangePlaybackPosition stacks.
+		if (string.Equals(snapshot.SessionKey, _lastSeekSessionKey, StringComparison.OrdinalIgnoreCase)
+		    && now - _lastSeekMs < 280
+		    && Math.Abs((target - _lastSeekTarget).TotalSeconds) < 0.35)
+		{
+			return true;
+		}
+
+		await _seekGate.WaitAsync().ConfigureAwait(false);
+		try
+		{
+			now = Environment.TickCount64;
+			if (string.Equals(snapshot.SessionKey, _lastSeekSessionKey, StringComparison.OrdinalIgnoreCase)
+			    && now - _lastSeekMs < 280
+			    && Math.Abs((target - _lastSeekTarget).TotalSeconds) < 0.35)
+			{
+				return true;
+			}
+			bool ok = await InvokeAsync(
+				snapshot.SessionKey,
+				(GlobalSystemMediaTransportControlsSession s) => s.TryChangePlaybackPositionAsync(target.Ticks).AsTask()).ConfigureAwait(false);
+			if (ok)
+			{
+				_lastSeekSessionKey = snapshot.SessionKey;
+				_lastSeekTarget = target;
+				_lastSeekMs = Environment.TickCount64;
+			}
+			return ok;
+		}
+		finally
+		{
+			_seekGate.Release();
+		}
 	}
 
 	public Task<bool> TogglePlayPauseAsync(string? sessionKey = null)
@@ -316,6 +374,7 @@ public sealed class MediaSessionService : Abstractions.IMediaSessionGateway
 				_manager.SessionsChanged -= OnSessionsChanged;
 				_manager = null;
 			}
+			_seekGate.Dispose();
 		}
 	}
 

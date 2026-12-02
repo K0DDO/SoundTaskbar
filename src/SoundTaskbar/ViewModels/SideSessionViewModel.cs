@@ -460,6 +460,9 @@ public sealed class SideSessionViewModel : INotifyPropertyChanged, IChipPresente
 
 	public bool CanGoNext => _canSkipNext || _canSeek;
 
+	/// <summary>Progress-bar drag/seek — off while this chip is in live mode.</summary>
+	public bool CanScrubProgress => _canSeek && !_timelinePipeline.IsLiveActive;
+
 	public TransportIconKind PreviousIconKind => (!_usesSkipIcons) ? TransportIconKind.SeekBack : TransportIconKind.SkipPrevious;
 
 	public TransportIconKind NextIconKind => _usesSkipIcons ? TransportIconKind.SkipNext : TransportIconKind.SeekForward;
@@ -537,6 +540,42 @@ public sealed class SideSessionViewModel : INotifyPropertyChanged, IChipPresente
 		PublishTime();
 	}
 
+	/// <summary>Local scrub preview without waiting for an SMTC sample.</summary>
+	public void PreviewJump(TimeSpan position)
+	{
+		if (!CanScrubProgress)
+		{
+			return;
+		}
+		if (_timelinePipeline.IsScrubbing)
+		{
+			_timelinePipeline.UpdateScrub(position);
+		}
+		else
+		{
+			_timelinePipeline.BeginScrub(position);
+		}
+		PublishTime();
+	}
+
+	public void BeginProgressScrub()
+	{
+		if (!CanScrubProgress)
+		{
+			return;
+		}
+		if (!_timelinePipeline.IsScrubbing)
+		{
+			_timelinePipeline.BeginScrub(_timelinePipeline.EstimatePosition());
+			PublishTime();
+		}
+	}
+
+	public void EndProgressScrub()
+	{
+		_timelinePipeline.EndScrub();
+	}
+
 	public void TickTimelineClock()
 	{
 		_timelinePipeline.OnUiTick();
@@ -554,6 +593,7 @@ public sealed class SideSessionViewModel : INotifyPropertyChanged, IChipPresente
 		{
 			Progress = state.Progress;
 		}
+		OnPropertyChanged(nameof(CanScrubProgress));
 	}
 
 	private void RecalculateMetaWidth()
@@ -601,6 +641,7 @@ public sealed class SideSessionViewModel : INotifyPropertyChanged, IChipPresente
 		_canSkipPrevious = canSkipPrevious;
 		_canSkipNext = canSkipNext;
 		_canSeek = canSeek;
+		OnPropertyChanged(nameof(CanScrubProgress));
 		_usesSkipIcons = !_isVideo && (canSkipPrevious || canSkipNext);
 		if (lockMode)
 		{

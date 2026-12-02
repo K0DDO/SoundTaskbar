@@ -214,13 +214,12 @@ public partial class MainWindow : ILayoutSurface
 		_pairNameCollapsed = frame.NameWidth < 0.5;
 
 		double mediaShell = LayoutShellMath.ClampShell(frame.ShellWidth);
-		double shell = WithDiscordChrome(mediaShell);
-		WidgetRoot.Width = shell;
+		WidgetRoot.Width = mediaShell;
 		PushTaskbarShellWidth(mediaShell);
 		if (!double.IsNaN(frame.AnchorRight))
 		{
 			_lyricsLayoutAnchorRight = frame.AnchorRight;
-			Canvas.SetLeft(WidgetRoot, frame.AnchorRight - shell);
+			Canvas.SetLeft(WidgetRoot, frame.AnchorRight - mediaShell);
 		}
 		else
 		{
@@ -392,12 +391,13 @@ public partial class MainWindow : ILayoutSurface
 				CommitTransitionState(plan);
 			}
 
-			// After demote commit, always snap live PresentationState (forced PausedPlay),
-			// never a stale Single target captured when SMTC had primary.IsPlaying=false.
+			// After demote commit, snap live PresentationState. Only coerce Single → PausedPlay
+			// when SMTC lied about primary paused (pair still open). Never coerce PlayPlay down
+			// to PausedPlay — that stuck both-playing as paused+play after a flicker demote.
 			if (plan.Intent == TransitionIntent.Demote)
 			{
 				layoutTo = _viewModel.PresentationState;
-				if (layoutTo.Mode != WidgetMode.PausedPlay
+				if (layoutTo.Mode == WidgetMode.Single
 				    && _viewModel.ShowParkedRail
 				    && _viewModel.SideSessions.Count > 0
 				    && !string.IsNullOrEmpty(_viewModel.PresentationState.Right?.SessionKey))
@@ -450,8 +450,9 @@ public partial class MainWindow : ILayoutSurface
 				_viewModel.EndDemoteCommitNotify();
 			}
 			_transitionApplying = false;
-			if (_layoutReady && _viewModel.PresentationState != layoutTo
-			    && plan.Intent != TransitionIntent.Demote)
+			// After demote, live state may already be PlayPlay again (SMTC flicker recovered).
+			// Re-request so follow-up / empty-plan paths still expand the left chip.
+			if (_layoutReady && _viewModel.PresentationState != layoutTo)
 			{
 				_ = RequestPresentationStateAsync();
 			}
@@ -616,14 +617,13 @@ public partial class MainWindow : ILayoutSurface
 	private void ApplyShellWidth(double shell)
 	{
 		double mediaShell = shell < 1.0 ? 0.0 : LayoutShellMath.ClampShell(shell);
-		double total = WithDiscordChrome(mediaShell);
 		double left = Canvas.GetLeft(WidgetRoot);
-		double current = WidgetRoot.Width > 1.0 ? WidgetRoot.Width : total;
-		if (!double.IsNaN(left))
+		double current = WidgetRoot.Width > 1.0 ? WidgetRoot.Width : mediaShell;
+		if (!double.IsNaN(left) && mediaShell > 0.5)
 		{
-			Canvas.SetLeft(WidgetRoot, left + current - total);
+			Canvas.SetLeft(WidgetRoot, left + current - mediaShell);
 		}
-		WidgetRoot.Width = Math.Max(1.0, total);
+		WidgetRoot.Width = Math.Max(1.0, mediaShell);
 		_viewModel.PublishWidgetWidth(mediaShell);
 		PushTaskbarShellWidth(mediaShell);
 	}

@@ -12,6 +12,9 @@ public static class WidgetTransitionResolver
 		{
 			// Same geometry: skip snap. Spurious PresentationState notifies (session churn)
 			// were resettling lyrics rail / parked volume steal and looking like lag.
+			// PlayPlay expand repair is handled in MainWindow when Mode==PlayPlay && !IsPlayPlay
+			// — do NOT SnapState on every equal PlayPlay notify (would remasure every SMTC poll
+			// and snap-kill an open side volume slider).
 			if (from == to && request.Intent == TransitionIntent.StateChanged)
 			{
 				return Plan(from, to, request.Intent);

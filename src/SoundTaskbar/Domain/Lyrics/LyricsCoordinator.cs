@@ -27,11 +27,23 @@ public sealed class LyricsCoordinator : ILyricsCoordinator
 
 	private const int CacheMax = 16;
 
-	/// <summary>Intro / instrumental before the next timed line → show ♪.</summary>
-	private static readonly TimeSpan GapThreshold = TimeSpan.FromSeconds(5.0);
+	/// <summary>Mid-song / outro instrumental Start gap → show ♪.</summary>
+	private static readonly TimeSpan GapThreshold = TimeSpan.FromSeconds(7.5);
+
+	/// <summary>
+	/// Pre-first-line wait (short intros like ~5s). Lower than mid-song so Borderline-style
+	/// openers get ♪ + 3/2/1 instead of flashing the first lyric twice.
+	/// </summary>
+	private static readonly TimeSpan IntroGapThreshold = TimeSpan.FromSeconds(2.0);
 
 	/// <summary>Keep the sung line visible before mid-song ♪ (avoids cutting phrases short).</summary>
 	private static readonly TimeSpan LineHold = TimeSpan.FromSeconds(2.5);
+
+	/// <summary>Yandex-style countdown window before the next sung line during a gap.</summary>
+	private static readonly TimeSpan CountdownWindow = TimeSpan.FromSeconds(3.0);
+
+	/// <summary>Stable line index for any instrumental slot (empty LRC / synthetic / outro).</summary>
+	private const int GapLineIndex = -1;
 
 	private readonly ILyricsGateway _lyrics;
 
@@ -122,7 +134,7 @@ public sealed class LyricsCoordinator : ILyricsCoordinator
 
 	public event PropertyChangedEventHandler? PropertyChanged;
 
-	public event EventHandler? LyricsLineChanging;
+	public event EventHandler<LyricsLineChangingEventArgs>? LyricsLineChanging;
 
 	public event EventHandler? LyricsTrackRefreshing;
 
@@ -186,7 +198,9 @@ public sealed class LyricsCoordinator : ILyricsCoordinator
 
 	public bool IsLyricsStatus => string.IsNullOrEmpty(LyricsCurrentLine) && !string.IsNullOrEmpty(LyricsStatus);
 
-	public bool IsLyricsInstrumentalBlock => string.Equals(LyricsCurrentLine, InstrumentalGlyph, StringComparison.Ordinal);
+	public bool IsLyricsInstrumentalBlock =>
+		string.Equals(LyricsCurrentLine, InstrumentalGlyph, StringComparison.Ordinal)
+		|| IsCountdownToken(LyricsCurrentLine);
 
 	public bool HasTimedLines => _lines.Count > 0;
 
@@ -593,6 +607,19 @@ public sealed class LyricsCoordinator : ILyricsCoordinator
 		ApplyDisplay(ResolveDisplay(position, leadMs: 0), animate: false);
 	}
 
+	public void PreviewScrubToPosition(TimeSpan position)
+	{
+		_lastPosition = position;
+		_freezeScrub = true;
+		if (!Ctx.HasSession || _loading || _deferDisplay || _lines.Count == 0)
+		{
+			return;
+		}
+		ApplyDisplay(ResolveDisplay(position, leadMs: 0), animate: false);
+	}
+
+	public void FreezeScrub() => _freezeScrub = true;
+
 	public void UnfreezeScrub() => _freezeScrub = false;
 
 	// ── Reset / clear ────────────────────────────────────────────────────
@@ -734,7 +761,9 @@ public sealed class LyricsCoordinator : ILyricsCoordinator
 	{
 		string text = (string.IsNullOrEmpty(_current) ? _status : _current);
 		SetField(
-			value: (!string.IsNullOrEmpty(text) && !string.Equals(text, InstrumentalGlyph, StringComparison.Ordinal))
+			value: (!string.IsNullOrEmpty(text)
+			        && !string.Equals(text, InstrumentalGlyph, StringComparison.Ordinal)
+			        && !IsCountdownToken(text))
 				? LyricsTextBalance.Balance(text, 200.0, 9.0)
 				: text,
 			field: ref _displayCurrent,
@@ -1210,12 +1239,13 @@ public sealed class LyricsCoordinator : ILyricsCoordinator
 		{
 			string first = _lines[0].Text;
 			string firstPreview = FormatPreview(first);
-			if (_lines[0].Start >= GapThreshold)
+			// Any meaningful intro (≥2s): ♪ then countdown (may start at 2 or 1 for short opens).
+			// Showing the first lyric early caused a same-line morph when the real Start hit.
+			if (_lines[0].Start >= IntroGapThreshold)
 			{
-				// Intro instrumental is the current "line"; next is the opener.
-				return (Current: InstrumentalGlyph, Preview: firstPreview, Index: -1, InGap: true);
+				return GapDisplay(_lines[0].Start - timeSpan, firstPreview, GapLineIndex);
 			}
-			// Short lead-in: show first line early; preview = next slot after it.
+			// Tiny lead-in only (<2s): show the opener early.
 			return (Current: firstPreview, Preview: PreviewAfter(0, first), Index: -1, InGap: false);
 		}
 		int num = 0;
@@ -1227,31 +1257,28 @@ public sealed class LyricsCoordinator : ILyricsCoordinator
 		int nextSung = NextSungIndex(num);
 		string nextSungText = nextSung >= 0 ? FormatPreview(_lines[nextSung].Text) : string.Empty;
 
-		// Empty timed line = instrumental slot as current.
+		// One instrumental stretch until the next sung line (or outro end). Empty LRC rows and
+		// synthetic Start-gaps share the same slot — never re-enter ♪ as a second "note type".
 		if (string.IsNullOrWhiteSpace(lyricLine.Text))
 		{
-			return (Current: InstrumentalGlyph, Preview: nextSungText, Index: num, InGap: true);
+			if (nextSung >= 0)
+			{
+				return GapDisplay(_lines[nextSung].Start - timeSpan, nextSungText, GapLineIndex);
+			}
+			return OutroGapDisplay(timeSpan);
 		}
 
-		// Synthetic mid-song gap (no empty LRC rows): after LineHold, current becomes ♪
-		// and STAYS until the next sung Start — do not fall back to the previous lyric
-		// in the last second before the next line (that flashed the wrong line).
 		if (nextSung > num
 		    && IsInstrumentalGap(lyricLine.Start, _lines[nextSung].Start)
 		    && timeSpan >= lyricLine.Start + LineHold
 		    && timeSpan < _lines[nextSung].Start)
 		{
-			return (Current: InstrumentalGlyph, Preview: nextSungText, Index: -1, InGap: true);
+			return GapDisplay(_lines[nextSung].Start - timeSpan, nextSungText, GapLineIndex);
 		}
 
-		// Outro after the last sung line: same slot rules as mid-gap (preview ♪, then current ♪).
 		if (nextSung < 0 && HasOutroAfter(num) && timeSpan >= lyricLine.Start + LineHold)
 		{
-			TimeSpan end = TrackEnd();
-			if (end <= TimeSpan.Zero || timeSpan < end)
-			{
-				return (Current: InstrumentalGlyph, Preview: string.Empty, Index: -1, InGap: true);
-			}
+			return OutroGapDisplay(timeSpan);
 		}
 
 		// Still on a sung line: if the next slot is an instrumental, preview is ♪ — not the line after it.
@@ -1273,6 +1300,47 @@ public sealed class LyricsCoordinator : ILyricsCoordinator
 
 	private static bool IsInstrumentalGap(TimeSpan fromStart, TimeSpan toStart) =>
 		toStart - fromStart >= GapThreshold;
+
+	/// <summary>
+	/// Gap / intro slot: ♪, then Yandex-style 3→2→1 in the last three seconds — only when a
+	/// next sung line exists (<paramref name="nextPreview"/>). Outro never countdowns.
+	/// </summary>
+	private static (string Current, string Preview, int Index, bool InGap) GapDisplay(
+		TimeSpan untilNext,
+		string nextPreview,
+		int index)
+	{
+		string current = InstrumentalGlyph;
+		bool hasNextLine = !string.IsNullOrWhiteSpace(nextPreview);
+		if (hasNextLine && untilNext > TimeSpan.Zero && untilNext <= CountdownWindow)
+		{
+			int sec = (int)Math.Ceiling(untilNext.TotalSeconds);
+			if (sec < 1)
+			{
+				sec = 1;
+			}
+			if (sec > 3)
+			{
+				sec = 3;
+			}
+			current = sec.ToString();
+		}
+		return (Current: current, Preview: nextPreview, Index: index, InGap: true);
+	}
+
+	/// <summary>Outro instrumental: plain ♪ until the end — no 3-2-1 (there is no next line).</summary>
+	private (string Current, string Preview, int Index, bool InGap) OutroGapDisplay(TimeSpan timeSpan)
+	{
+		TimeSpan end = TrackEnd();
+		if (end > TimeSpan.Zero && timeSpan >= end)
+		{
+			return (Current: string.Empty, Preview: string.Empty, Index: GapLineIndex, InGap: false);
+		}
+		return (Current: InstrumentalGlyph, Preview: string.Empty, Index: GapLineIndex, InGap: true);
+	}
+
+	private static bool IsCountdownToken(string? text) =>
+		text is "1" or "2" or "3";
 
 	private TimeSpan TrackEnd()
 	{
@@ -1350,16 +1418,45 @@ public sealed class LyricsCoordinator : ILyricsCoordinator
 		{
 			return;
 		}
-		// ♪ is a normal line in the flow — animate lyric↔♪↔lyric like any advance.
-		if (animate && !_suppressLineAnim)
+
+		bool continuingGap = _inGap
+		                     && state.InGap
+		                     && IsGapDisplayToken(LyricsCurrentLine)
+		                     && IsGapDisplayToken(state.Current);
+		if (continuingGap
+		    && string.Equals(state.Current, LyricsCurrentLine, StringComparison.Ordinal)
+		    && string.Equals(state.Preview, LyricsNextLine, StringComparison.Ordinal))
 		{
-			LyricsLineChanging?.Invoke(this, EventArgs.Empty);
+			// Same instrumental (e.g. empty-row index churn) — do not spawn a second ♪.
+			_index = state.Index;
+			return;
+		}
+
+		// Gap tokens ♪/3/2/1: morph only the main line; keep preview (next verse) still.
+		// While already in a gap, only animate real content changes (♪→3→2→1), never ♪→♪.
+		bool samePreview = string.Equals(state.Preview, LyricsNextLine, StringComparison.Ordinal);
+		bool gapTokenOnly = samePreview
+		                    && state.InGap
+		                    && (IsGapDisplayToken(state.Current) || IsGapDisplayToken(LyricsCurrentLine));
+		bool shouldAnimate = animate
+		                     && !_suppressLineAnim
+		                     && !(continuingGap && string.Equals(state.Current, LyricsCurrentLine, StringComparison.Ordinal));
+		if (shouldAnimate)
+		{
+			LyricsLineChanging?.Invoke(
+				this,
+				gapTokenOnly
+					? LyricsLineChangingEventArgs.CurrentOnly
+					: LyricsLineChangingEventArgs.Full);
 		}
 		_index = state.Index;
 		_inGap = state.InGap;
 		LyricsCurrentLine = state.Current;
 		LyricsNextLine = state.Preview;
 	}
+
+	private static bool IsGapDisplayToken(string? text) =>
+		string.Equals(text, InstrumentalGlyph, StringComparison.Ordinal) || IsCountdownToken(text);
 
 	private static string FormatPreview(string? text)
 	{

@@ -459,7 +459,7 @@ public partial class MainWindow : Window
 			SealParkedReveal(0.0);
 			SnapPrimaryVolumeEditorChrome();
 			_viewModel.PublishWidgetWidth(MediaViewModel.SoloWidgetWidth);
-			WidgetRoot.Width = WithDiscordChrome(MediaViewModel.SoloWidgetWidth);
+			WidgetRoot.Width = MediaViewModel.SoloWidgetWidth;
 			if (_taskbarHost != null)
 			{
 				PushTaskbarShellWidth(MediaViewModel.SoloWidgetWidth, flush: true);
@@ -500,14 +500,24 @@ public partial class MainWindow : Window
 
 	private double DiscordChrome => _viewModel.Discord.Chrome;
 
-	private double WithDiscordChrome(double mediaShell)
+	private bool _taskbarSplitCentered;
+
+	/// <summary>XAML DiscordDivider: Width 16.5 + Margin.Left 4. Hidden in centered split (far from media).</summary>
+	private const double DiscordDividerChrome = 20.5;
+
+	private double DiscordStripWidth(bool splitCentered)
 	{
-		// Discord-only (no media): do not bump up to MinShell — keep just the Discord strip.
-		if (mediaShell < 1.0)
+		if (!_viewModel.Discord.IsVisible)
 		{
-			return Math.Max(0.0, DiscordChrome);
+			return 0.0;
 		}
-		return LayoutShellMath.ClampShell(mediaShell + DiscordChrome);
+		// Combined (left-aligned) keeps the divider; centered split does not need it.
+		double strip = DiscordChrome;
+		if (splitCentered)
+		{
+			strip = Math.Max(1.0, DiscordChrome - DiscordDividerChrome);
+		}
+		return strip;
 	}
 
 	private void PushTaskbarShellWidth(double mediaShell, bool flush = false)
@@ -516,15 +526,14 @@ public partial class MainWindow : Window
 		{
 			return;
 		}
-		_taskbarHost.DesiredWidgetWidthDip = WithDiscordChrome(mediaShell);
+		double media = mediaShell > 0.5 ? LayoutShellMath.ClampShell(mediaShell) : 0.0;
+		_taskbarHost.DesiredMediaWidthDip = media;
+		_taskbarHost.DesiredDiscordWidthDip = DiscordStripWidth(_taskbarSplitCentered);
 		if (flush)
 		{
 			_taskbarHost.FlushRegion();
 		}
 	}
-
-	/// <summary>XAML DiscordDivider: Width 16.5 + Margin.Left 4.</summary>
-	private const double DiscordDividerChrome = 20.5;
 
 	private void SetMediaChromeVisible(bool visible)
 	{
@@ -533,8 +542,14 @@ public partial class MainWindow : Window
 		VuHost.Visibility = v;
 		VolumeHost.Visibility = v;
 		TransportHost.Visibility = v;
-		// Divider only separates Discord from media — hide when media is gone.
-		DiscordDivider.Visibility = v;
+		SyncDiscordDividerVisibility(visible);
+	}
+
+	private void SyncDiscordDividerVisibility(bool mediaVisible)
+	{
+		DiscordDivider.Visibility = mediaVisible && !_taskbarSplitCentered
+			? Visibility.Visible
+			: Visibility.Collapsed;
 	}
 
 	/// <summary>Keep Discord strip when preference+process are on but no SMTC sessions.</summary>
@@ -549,19 +564,16 @@ public partial class MainWindow : Window
 		SnapLyricsRail(0.0);
 		SetMediaChromeVisible(false);
 		SnapDiscordVolumeChrome();
-		// Chrome includes divider; discord-only shell is buttons only.
-		double total = Math.Max(1.0, DiscordChrome - DiscordDividerChrome);
-		double left = Canvas.GetLeft(WidgetRoot);
-		double current = WidgetRoot.Width > 1.0 ? WidgetRoot.Width : total;
-		if (!double.IsNaN(left))
-		{
-			Canvas.SetLeft(WidgetRoot, left + current - total);
-		}
-		WidgetRoot.Width = Math.Max(1.0, total);
+		double strip = Math.Max(1.0, DiscordChrome - DiscordDividerChrome);
+		WidgetRoot.Width = 1.0;
+		WidgetRoot.Opacity = 0.0;
+		DiscordRoot.Width = strip;
+		DiscordRoot.Opacity = 1.0;
 		_viewModel.PublishWidgetWidth(0.0);
 		if (_taskbarHost != null)
 		{
-			_taskbarHost.DesiredWidgetWidthDip = total;
+			_taskbarHost.DesiredMediaWidthDip = 0.0;
+			_taskbarHost.DesiredDiscordWidthDip = strip;
 			_taskbarHost.RevealFraction = 1.0;
 			_taskbarHost.FlushRegion();
 		}
@@ -594,14 +606,8 @@ public partial class MainWindow : Window
 		double media = _viewModel.DesiredWidgetWidth > 1.0
 			? _viewModel.DesiredWidgetWidth
 			: MediaViewModel.SoloWidgetWidth;
-		double total = WithDiscordChrome(media);
-		double left = Canvas.GetLeft(WidgetRoot);
-		double current = WidgetRoot.Width > 1.0 ? WidgetRoot.Width : total;
-		if (!double.IsNaN(left))
-		{
-			Canvas.SetLeft(WidgetRoot, left + current - total);
-		}
-		WidgetRoot.Width = total;
+		WidgetRoot.Width = media;
+		WidgetRoot.Opacity = 1.0;
 		PushTaskbarShellWidth(media, flush: true);
 	}
 
@@ -908,6 +914,16 @@ public partial class MainWindow : Window
 		{
 			// Always enqueue — coordinator coalesces while busy; never drop mode switches.
 			_ = RequestPresentationStateAsync();
+			// Repair: Mode is already PlayPlay in the coordinator (from==to skips SnapState)
+			// while ShowExpandedMeta was cleared — left chip stays compact with two ❚❚.
+			if (!_transitionApplying
+				&& !_lyricsSequenceBusy
+				&& !LayoutMotionBusy
+				&& _viewModel.PresentationState.Mode == WidgetMode.PlayPlay
+				&& !_viewModel.IsPlayPlay)
+			{
+				SnapBlockLayout(_viewModel.PresentationState);
+			}
 			return;
 		}
 		if (e.PropertyName == "IsVolumeEditorOpen")
@@ -1272,106 +1288,121 @@ public partial class MainWindow : Window
 		// Never hard-snap — enter/exit already drove the name on the morph clock.
 	}
 
-	private void OnLyricsLineChanging(object? sender, EventArgs e)
+	private void OnLyricsLineChanging(object? sender, Abstractions.LyricsLineChangingEventArgs e)
 	{
-		//IL_021c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0261: Unknown result type (might be due to invalid IL or missing references)
-		//IL_026c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0271: Unknown result type (might be due to invalid IL or missing references)
-		//IL_04b7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_04fd: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03df: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0425: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0430: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0435: Unknown result type (might be due to invalid IL or missing references)
 		if (!((DispatcherObject)this).Dispatcher.CheckAccess())
 		{
 			((DispatcherObject)this).Dispatcher.Invoke((Action)(() =>
 			{
 				OnLyricsLineChanging(sender, e);
 			}));
+			return;
 		}
-		else if (_viewModel.IsLyricsMode && _layoutReady && !_lyricsSequenceBusy && !(_lyricsRailReveal < 0.5) && !(LyricsHost.ActualWidth < 1.0) && !(LyricsHost.ActualHeight < 1.0) && !_viewModel.IsLyricsStatus && !string.IsNullOrWhiteSpace(LyricsCurrentText.Text))
+		if (!_viewModel.IsLyricsMode || !_layoutReady || _lyricsSequenceBusy || _lyricsRailReveal < 0.5
+		    || LyricsHost.ActualWidth < 1.0 || LyricsHost.ActualHeight < 1.0
+		    || _viewModel.IsLyricsStatus || string.IsNullOrWhiteSpace(LyricsCurrentText.Text))
 		{
-			StopLyricsCube(removeGhost: true);
-			_lyricsLineAdvancing = true;
-			double width = Math.Max(1.0, LyricsCurrentText.ActualWidth);
-			double num = Math.Max(1.0, LyricsCurrentText.ActualHeight);
-			_lyricsRiseFrom = Math.Clamp(num * 0.45, 8.0, 16.0);
-			_lyricsNextRiseFrom = 6.0;
-			TranslateTransform translateTransform = new TranslateTransform(0.0, 0.0);
-			TextBlock textBlock = new TextBlock
+			return;
+		}
+
+		bool animateNext = e.AnimateNext;
+		StopLyricsCube(removeGhost: true);
+		_lyricsLineAdvancing = true;
+		double width = Math.Max(1.0, LyricsCurrentText.ActualWidth);
+		double num = Math.Max(1.0, LyricsCurrentText.ActualHeight);
+		_lyricsRiseFrom = Math.Clamp(num * 0.45, 8.0, 16.0);
+		_lyricsNextRiseFrom = 6.0;
+		TranslateTransform translateTransform = new TranslateTransform(0.0, 0.0);
+		TextBlock textBlock = new TextBlock
+		{
+			Text = LyricsCurrentText.Text,
+			FontFamily = LyricsCurrentText.FontFamily,
+			FontSize = LyricsCurrentText.FontSize,
+			FontWeight = LyricsCurrentText.FontWeight,
+			Foreground = LyricsCurrentText.Foreground,
+			LineHeight = LyricsCurrentText.LineHeight,
+			TextAlignment = TextAlignment.Right,
+			TextWrapping = TextWrapping.Wrap,
+			TextTrimming = TextTrimming.CharacterEllipsis,
+			Width = width,
+			MaxHeight = LyricsCurrentText.MaxHeight,
+			RenderTransformOrigin = new Point(0.5, 1.0),
+			RenderTransform = translateTransform,
+			IsHitTestVisible = false,
+			Opacity = 1.0
+		};
+		Point val = LyricsCurrentText.TranslatePoint(new Point(0.0, 0.0), SwapOverlay);
+		Canvas.SetLeft(textBlock, val.X);
+		Canvas.SetTop(textBlock, val.Y);
+		Panel.SetZIndex(textBlock, 60);
+		SwapOverlay.Children.Add(textBlock);
+		FrameworkElement? frameworkElement = null;
+		TranslateTransform? translateTransform2 = null;
+		if (animateNext
+		    && LyricsNextText.Visibility == Visibility.Visible
+		    && !string.IsNullOrEmpty(LyricsNextText.Text)
+		    && LyricsNextText.Opacity > 0.05)
+		{
+			translateTransform2 = new TranslateTransform(0.0, 0.0);
+			frameworkElement = new TextBlock
 			{
-				Text = LyricsCurrentText.Text,
-				FontFamily = LyricsCurrentText.FontFamily,
-				FontSize = LyricsCurrentText.FontSize,
-				FontWeight = LyricsCurrentText.FontWeight,
-				Foreground = LyricsCurrentText.Foreground,
-				LineHeight = LyricsCurrentText.LineHeight,
+				Text = LyricsNextText.Text,
+				FontFamily = LyricsNextText.FontFamily,
+				FontSize = LyricsNextText.FontSize,
+				FontWeight = LyricsNextText.FontWeight,
+				Foreground = LyricsNextText.Foreground,
+				LineHeight = LyricsNextText.LineHeight,
 				TextAlignment = TextAlignment.Right,
-				TextWrapping = TextWrapping.Wrap,
+				TextWrapping = TextWrapping.NoWrap,
 				TextTrimming = TextTrimming.CharacterEllipsis,
-				Width = width,
-				MaxHeight = LyricsCurrentText.MaxHeight,
+				Width = Math.Max(1.0, LyricsNextText.ActualWidth),
+				Height = 10.0,
 				RenderTransformOrigin = new Point(0.5, 1.0),
-				RenderTransform = translateTransform,
+				RenderTransform = translateTransform2,
 				IsHitTestVisible = false,
 				Opacity = 1.0
 			};
-			Point val = LyricsCurrentText.TranslatePoint(new Point(0.0, 0.0), SwapOverlay);
-			Canvas.SetLeft(textBlock, val.X);
-			Canvas.SetTop(textBlock, val.Y);
-			Panel.SetZIndex(textBlock, 60);
-			SwapOverlay.Children.Add(textBlock);
-			FrameworkElement? frameworkElement = null;
-			TranslateTransform? translateTransform2 = null;
-			if (LyricsNextText.Visibility == Visibility.Visible && !string.IsNullOrEmpty(LyricsNextText.Text) && LyricsNextText.Opacity > 0.05)
-			{
-				translateTransform2 = new TranslateTransform(0.0, 0.0);
-				frameworkElement = new TextBlock
-				{
-					Text = LyricsNextText.Text,
-					FontFamily = LyricsNextText.FontFamily,
-					FontSize = LyricsNextText.FontSize,
-					FontWeight = LyricsNextText.FontWeight,
-					Foreground = LyricsNextText.Foreground,
-					LineHeight = LyricsNextText.LineHeight,
-					TextAlignment = TextAlignment.Right,
-					TextWrapping = TextWrapping.NoWrap,
-					TextTrimming = TextTrimming.CharacterEllipsis,
-					Width = Math.Max(1.0, LyricsNextText.ActualWidth),
-					Height = 10.0,
-					RenderTransformOrigin = new Point(0.5, 1.0),
-					RenderTransform = translateTransform2,
-					IsHitTestVisible = false,
-					Opacity = 1.0
-				};
-				Point val2 = LyricsNextText.TranslatePoint(new Point(0.0, 0.0), SwapOverlay);
-				Canvas.SetLeft(frameworkElement, val2.X);
-				Canvas.SetTop(frameworkElement, val2.Y);
-				Panel.SetZIndex(frameworkElement, 59);
-				SwapOverlay.Children.Add(frameworkElement);
-			}
-			TranslateTransform translateTransform3 = new TranslateTransform(0.0, _lyricsRiseFrom);
+			Point val2 = LyricsNextText.TranslatePoint(new Point(0.0, 0.0), SwapOverlay);
+			Canvas.SetLeft(frameworkElement, val2.X);
+			Canvas.SetTop(frameworkElement, val2.Y);
+			Panel.SetZIndex(frameworkElement, 59);
+			SwapOverlay.Children.Add(frameworkElement);
+		}
+		TranslateTransform translateTransform3 = new TranslateTransform(0.0, _lyricsRiseFrom);
+		LyricsCurrentText.RenderTransformOrigin = new Point(0.5, 1.0);
+		LyricsCurrentText.RenderTransform = translateTransform3;
+		LyricsCurrentText.Opacity = 0.0;
+		_lyricsCubeGhost = textBlock;
+		_lyricsCubeGhostSlide = translateTransform;
+		_lyricsCurrentSlide = translateTransform3;
+		_lyricsNextGhost = frameworkElement;
+		_lyricsNextGhostSlide = translateTransform2;
+		if (animateNext)
+		{
 			TranslateTransform translateTransform4 = new TranslateTransform(0.0, _lyricsNextRiseFrom);
-			LyricsCurrentText.RenderTransformOrigin = new Point(0.5, 1.0);
-			LyricsCurrentText.RenderTransform = translateTransform3;
-			LyricsCurrentText.Opacity = 0.0;
 			LyricsNextText.RenderTransformOrigin = new Point(0.5, 1.0);
 			LyricsNextText.RenderTransform = translateTransform4;
 			LyricsNextText.Opacity = 0.0;
 			LyricsNextText.Visibility = Visibility.Visible;
 			LyricsNextText.Height = 10.0;
 			LyricsNextText.Margin = new Thickness(0.0, 1.0, 0.0, 0.0);
-			_lyricsCubeGhost = textBlock;
-			_lyricsCubeGhostSlide = translateTransform;
-			_lyricsCurrentSlide = translateTransform3;
-			_lyricsNextGhost = frameworkElement;
-			_lyricsNextGhostSlide = translateTransform2;
 			_lyricsNextSlide = translateTransform4;
-			ApplyLyricsAdvanceFrame(0.0);
-			Dispatcher.BeginInvoke(new Action(StartLyricsAdvanceClock), DispatcherPriority.Render);
 		}
+		else
+		{
+			// Keep preview verse locked while ♪/3/2/1 morph on the main line.
+			_lyricsNextSlide = null;
+			LyricsNextText.RenderTransform = Transform.Identity;
+			if (!string.IsNullOrEmpty(_viewModel.LyricsNextLine))
+			{
+				LyricsNextText.Visibility = Visibility.Visible;
+				LyricsNextText.Height = 10.0;
+				LyricsNextText.Margin = new Thickness(0.0, 1.0, 0.0, 0.0);
+				LyricsNextText.Opacity = 1.0;
+			}
+		}
+		ApplyLyricsAdvanceFrame(0.0);
+		Dispatcher.BeginInvoke(new Action(StartLyricsAdvanceClock), DispatcherPriority.Render);
 	}
 
 	private void StartLyricsAdvanceClock()
@@ -1429,7 +1460,10 @@ public partial class MainWindow : Window
 		{
 			_lyricsNextSlide.Y = _lyricsNextRiseFrom * (1.0 - t);
 		}
-		LyricsNextText.Opacity = string.IsNullOrEmpty(_viewModel.LyricsNextLine) ? 0.0 : t;
+		if (_lyricsNextSlide != null)
+		{
+			LyricsNextText.Opacity = string.IsNullOrEmpty(_viewModel.LyricsNextLine) ? 0.0 : t;
+		}
 	}
 
 	private void StopLyricsCube(bool removeGhost)
@@ -1935,60 +1969,124 @@ public partial class MainWindow : Window
 			DependencyObject val = ParkedList.ItemContainerGenerator.ContainerFromIndex(i);
 			if (val != null)
 			{
-				bool isVolumeEditorOpen = side.IsVolumeEditorOpen;
+				bool open = side.IsVolumeEditorOpen;
 				TimeSpan timeSpan = TimeSpan.FromMilliseconds(260.0);
 				CubicEase cubicEase = new CubicEase
 				{
-					EasingMode = (isVolumeEditorOpen ? EasingMode.EaseOut : EasingMode.EaseIn)
+					EasingMode = (open ? EasingMode.EaseOut : EasingMode.EaseIn)
 				};
 				int animId = ++_volumeChromeAnimId;
-				if (FindDescendantByName(val, "ChipVolumeHost") is FrameworkElement frameworkElement)
+				// Pin host width for the whole morph. Right-aligned parked chip keeps the
+				// divider edge fixed; balanced width deltas keep the speaker (left) still.
+				// Instant margin snaps used to shift the speaker on open only.
+				double pinnedHost = _parkedChipTarget > 1.0
+					? _parkedChipTarget
+					: Math.Max(1.0, ParkedHost.ActualWidth);
+				ParkedHost.BeginAnimation(FrameworkElement.WidthProperty, null);
+				ParkedHost.Width = pinnedHost;
+
+				if (FindDescendantByName(val, "ChipVolumeHost") is FrameworkElement volumeHost)
 				{
-					double value;
-					if (frameworkElement.ActualWidth > 0.5)
-					{
-						value = frameworkElement.ActualWidth;
-					}
-					else
-					{
-						value = (isVolumeEditorOpen ? 14.0 : 64.0);
-					}
-					AnimateChromeWidth(frameworkElement, 64.0, !isVolumeEditorOpen, restoreNaN: false, animId, timeSpan, cubicEase, 14.0, value, isVolumeEditorOpen ? 64.0 : 14.0);
+					double from = volumeHost.ActualWidth > 0.5
+						? volumeHost.ActualWidth
+						: (open ? ChipVolumeClosedWidth : ChipVolumeOpenWidth);
+					AnimateChromeWidth(
+						volumeHost,
+						ChipVolumeOpenWidth,
+						collapse: !open,
+						restoreNaN: false,
+						animId,
+						timeSpan,
+						cubicEase,
+						ChipVolumeClosedWidth,
+						from,
+						open ? ChipVolumeOpenWidth : ChipVolumeClosedWidth);
 				}
-				if (FindDescendantByName(val, "ChipCompactVolumeSlider") is FrameworkElement frameworkElement2)
+				if (FindDescendantByName(val, "ChipCompactVolumeSlider") is FrameworkElement slider)
 				{
-					frameworkElement2.BeginAnimation(UIElement.OpacityProperty, null);
-					frameworkElement2.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation
+					double opacityFrom = open
+						? 0.0
+						: (slider.Opacity > 0.05 ? slider.Opacity : 1.0);
+					slider.BeginAnimation(UIElement.OpacityProperty, null);
+					slider.Opacity = opacityFrom;
+					slider.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation
 					{
-						To = (isVolumeEditorOpen ? 1 : 0),
+						From = opacityFrom,
+						To = open ? 1.0 : 0.0,
 						Duration = timeSpan,
 						EasingFunction = cubicEase,
 						FillBehavior = FillBehavior.HoldEnd
 					});
-					frameworkElement2.IsHitTestVisible = isVolumeEditorOpen;
+					slider.IsHitTestVisible = open;
 				}
-				if (FindDescendantByName(val, "ChipCompactArtButton") is FrameworkElement frameworkElement3)
+				if (FindDescendantByName(val, "ChipCompactArtButton") is FrameworkElement artButton)
 				{
-					frameworkElement3.BeginAnimation(FrameworkElement.WidthProperty, null);
-					frameworkElement3.Width = 28.0;
+					artButton.BeginAnimation(FrameworkElement.WidthProperty, null);
+					artButton.Width = 28.0;
 				}
-				if (FindDescendantByName(val, "ChipCompactArtClip") is FrameworkElement element)
+				if (FindDescendantByName(val, "ChipCompactArtClip") is FrameworkElement artClip)
 				{
-					AnimateChromeWidth(element, 28.0, isVolumeEditorOpen, restoreNaN: false, animId, timeSpan, cubicEase);
+					AnimateChromeWidth(artClip, 28.0, collapse: open, restoreNaN: false, animId, timeSpan, cubicEase);
 				}
-				if (FindDescendantByName(val, "ChipCompactNextButton") is FrameworkElement frameworkElement4)
+				if (FindDescendantByName(val, "ChipCompactNextButton") is FrameworkElement nextButton)
 				{
-					frameworkElement4.Margin = (isVolumeEditorOpen ? new Thickness(0.0) : new Thickness(7.0, 0.0, 0.0, 0.0));
-					frameworkElement4.IsHitTestVisible = !isVolumeEditorOpen;
-					AnimateChromeWidth(frameworkElement4, 12.0, isVolumeEditorOpen, restoreNaN: false, animId, timeSpan, cubicEase);
+					nextButton.IsHitTestVisible = !open;
+					AnimateChromeWidth(nextButton, 12.0, collapse: open, restoreNaN: false, animId, timeSpan, cubicEase);
+					AnimateChromeThickness(
+						nextButton,
+						open ? new Thickness(7.0, 0.0, 0.0, 0.0) : new Thickness(0.0),
+						open ? new Thickness(0.0) : new Thickness(7.0, 0.0, 0.0, 0.0),
+						animId,
+						timeSpan,
+						cubicEase);
 				}
-				if (FindDescendantByName(val, "ChipCompactPrevButton") is FrameworkElement frameworkElement5)
+				if (FindDescendantByName(val, "ChipCompactPrevButton") is FrameworkElement prevButton)
 				{
-					frameworkElement5.Margin = (isVolumeEditorOpen ? new Thickness(0.0, 0.0, 4.0, 0.0) : new Thickness(0.0, 0.0, 7.0, 0.0));
+					AnimateChromeThickness(
+						prevButton,
+						open ? new Thickness(0.0, 0.0, 7.0, 0.0) : new Thickness(0.0, 0.0, 4.0, 0.0),
+						open ? new Thickness(0.0, 0.0, 4.0, 0.0) : new Thickness(0.0, 0.0, 7.0, 0.0),
+						animId,
+						timeSpan,
+						cubicEase);
 				}
 			}
 			break;
 		}
+	}
+
+	private void AnimateChromeThickness(
+		FrameworkElement element,
+		Thickness from,
+		Thickness to,
+		int animId,
+		Duration duration,
+		IEasingFunction ease)
+	{
+		element.BeginAnimation(FrameworkElement.MarginProperty, null);
+		element.Margin = from;
+		if (from == to)
+		{
+			return;
+		}
+		ThicknessAnimation anim = new ThicknessAnimation
+		{
+			From = from,
+			To = to,
+			Duration = duration,
+			EasingFunction = ease,
+			FillBehavior = FillBehavior.HoldEnd
+		};
+		anim.Completed += (_, _) =>
+		{
+			if (animId != _volumeChromeAnimId)
+			{
+				return;
+			}
+			element.BeginAnimation(FrameworkElement.MarginProperty, null);
+			element.Margin = to;
+		};
+		element.BeginAnimation(FrameworkElement.MarginProperty, anim);
 	}
 
 	private static void SnapCompactPauseVolumeChrome(DependencyObject container, bool collapsed)
@@ -2012,12 +2110,14 @@ public partial class MainWindow : Window
 		if (FindDescendantByName(container, "ChipCompactNextButton") is FrameworkElement frameworkElement4)
 		{
 			frameworkElement4.BeginAnimation(FrameworkElement.WidthProperty, null);
+			frameworkElement4.BeginAnimation(FrameworkElement.MarginProperty, null);
 			frameworkElement4.Width = ((!collapsed) ? 12 : 0);
 			frameworkElement4.Margin = (collapsed ? new Thickness(0.0) : new Thickness(7.0, 0.0, 0.0, 0.0));
 			frameworkElement4.IsHitTestVisible = !collapsed;
 		}
 		if (FindDescendantByName(container, "ChipCompactPrevButton") is FrameworkElement frameworkElement5)
 		{
+			frameworkElement5.BeginAnimation(FrameworkElement.MarginProperty, null);
 			frameworkElement5.Margin = (collapsed ? new Thickness(0.0, 0.0, 4.0, 0.0) : new Thickness(0.0, 0.0, 7.0, 0.0));
 		}
 	}
@@ -2599,16 +2699,22 @@ public partial class MainWindow : Window
 		}
 		else
 		{
-			SideSessionViewModel sideSessionViewModel = _viewModel.SideSessions.FirstOrDefault((SideSessionViewModel s) => string.Equals(s.SessionKey, e.SessionKey, StringComparison.Ordinal));
+			SideSessionViewModel? sideSessionViewModel = _viewModel.SideSessions.FirstOrDefault((SideSessionViewModel s) =>
+				string.Equals(s.SessionKey, e.SessionKey, StringComparison.OrdinalIgnoreCase));
 			if (sideSessionViewModel != null)
 			{
-				DependencyObject val = ParkedList.ItemContainerGenerator.ContainerFromItem(sideSessionViewModel);
+				DependencyObject? val = ParkedList.ItemContainerGenerator.ContainerFromItem(sideSessionViewModel);
 				if (val != null)
 				{
-					if (sideSessionViewModel.ShowExpandedMeta || sideSessionViewModel.ExpandProgress > 0.5)
+					FrameworkElement? metaHost = FindDescendantByName(val, "ChipMetaHost") as FrameworkElement;
+					bool expanded = sideSessionViewModel.ShowExpandedMeta
+						|| sideSessionViewModel.ExpandProgress > 0.5
+						|| (metaHost != null && metaHost.ActualWidth > 8.0);
+					if (expanded)
 					{
+						// play+play left chip: same cube art + slide title/artist as primary.
 						PrepCube(FindDescendantByName(val, "ChipExpandedArt") as FrameworkElement);
-						PrepSlide(FindDescendantByName(val, "ChipTitleRow") as FrameworkElement, FindDescendantByName(val, "ChipMetaHost") as FrameworkElement);
+						PrepSlide(FindDescendantByName(val, "ChipTitleRow") as FrameworkElement, metaHost);
 						PrepSlide(FindDescendantByName(val, "ChipArtistTextHost") as FrameworkElement, FindDescendantByName(val, "ChipArtistRow") as FrameworkElement);
 					}
 					else
@@ -3548,39 +3654,82 @@ public partial class MainWindow : Window
 
 	private void ApplyLayout(TaskbarLayout layout)
 	{
+		bool splitChanged = layout.SplitCentered != _taskbarSplitCentered;
+		_taskbarSplitCentered = layout.SplitCentered;
+		if (splitChanged)
+		{
+			SyncDiscordDividerVisibility(_viewModel.HasSession);
+			// Re-push widths so Discord strip drops/adds the divider chrome.
+			double media = _viewModel.HasSession
+				? (_viewModel.DesiredWidgetWidth > 1.0 ? _viewModel.DesiredWidgetWidth : MediaViewModel.SoloWidgetWidth)
+				: 0.0;
+			PushTaskbarShellWidth(media);
+		}
+
 		if (Math.Abs(WidgetRoot.Height - layout.WindowHeight) > 0.25)
 		{
 			WidgetRoot.Height = layout.WindowHeight;
 		}
-		double top = Canvas.GetTop(WidgetRoot);
-		if (!double.IsNaN(top) && Math.Abs(top) > 0.01)
+		if (Math.Abs(DiscordRoot.Height - layout.WindowHeight) > 0.25)
 		{
-			Canvas.SetTop(WidgetRoot, 0.0);
+			DiscordRoot.Height = layout.WindowHeight;
 		}
-		else if (double.IsNaN(top))
-		{
-			Canvas.SetTop(WidgetRoot, 0.0);
-		}
+		Canvas.SetTop(WidgetRoot, 0.0);
+		Canvas.SetTop(DiscordRoot, 0.0);
 
 		// During lyrics morph, pin the right edge so host geometry refreshes can't teleport Left.
-		if (!double.IsNaN(_lyricsLayoutAnchorRight) && _lyricsSequenceBusy)
+		if (!double.IsNaN(_lyricsLayoutAnchorRight) && _lyricsSequenceBusy && layout.WidgetWidth > 0.5)
 		{
 			if (Math.Abs(WidgetRoot.Width - layout.WidgetWidth) > 0.25)
 			{
 				WidgetRoot.Width = layout.WidgetWidth;
 			}
 			Canvas.SetLeft(WidgetRoot, _lyricsLayoutAnchorRight - WidgetRoot.Width);
+			ApplyDiscordRootLayout(layout);
 			return;
 		}
 
-		if (Math.Abs(WidgetRoot.Width - layout.WidgetWidth) > 0.25)
+		if (layout.WidgetWidth > 0.5)
 		{
-			WidgetRoot.Width = layout.WidgetWidth;
+			WidgetRoot.Opacity = 1.0;
+			if (Math.Abs(WidgetRoot.Width - layout.WidgetWidth) > 0.25)
+			{
+				WidgetRoot.Width = layout.WidgetWidth;
+			}
+			double left = Canvas.GetLeft(WidgetRoot);
+			if (double.IsNaN(left) || Math.Abs(left - layout.WidgetLeft) > 0.25)
+			{
+				Canvas.SetLeft(WidgetRoot, layout.WidgetLeft);
+			}
 		}
-		double left = Canvas.GetLeft(WidgetRoot);
-		if (double.IsNaN(left) || Math.Abs(left - layout.WidgetLeft) > 0.25)
+		else
 		{
-			Canvas.SetLeft(WidgetRoot, layout.WidgetLeft);
+			WidgetRoot.Width = 1.0;
+			WidgetRoot.Opacity = 0.0;
+		}
+
+		ApplyDiscordRootLayout(layout);
+	}
+
+	private void ApplyDiscordRootLayout(TaskbarLayout layout)
+	{
+		if (layout.DiscordWidth > 0.5 && _viewModel.Discord.IsVisible)
+		{
+			DiscordRoot.Opacity = 1.0;
+			if (Math.Abs(DiscordRoot.Width - layout.DiscordWidth) > 0.25)
+			{
+				DiscordRoot.Width = layout.DiscordWidth;
+			}
+			double dLeft = Canvas.GetLeft(DiscordRoot);
+			if (double.IsNaN(dLeft) || Math.Abs(dLeft - layout.DiscordLeft) > 0.25)
+			{
+				Canvas.SetLeft(DiscordRoot, layout.DiscordLeft);
+			}
+		}
+		else
+		{
+			DiscordRoot.Width = 1.0;
+			DiscordRoot.Opacity = 0.0;
 		}
 	}
 
@@ -3677,6 +3826,204 @@ public partial class MainWindow : Window
 		await _viewModel.SetLyricsModeAsync(want);
 		await RequestPresentationStateAsync();
 		LyricsMenuItem.IsChecked = _viewModel.IsLyricsMode;
+	}
+
+	private FrameworkElement? _scrubHost;
+	private bool _scrubPrimary;
+	private string? _scrubSessionKey;
+	private double _scrubRatio;
+	private bool _scrubBusy;
+	private bool _scrubPending;
+	private bool _scrubPendingCommit;
+	private bool _scrubEnding;
+
+	private void OnPrimaryProgressSeek(object sender, MouseButtonEventArgs e)
+	{
+		if (!_viewModel.CanScrubProgress || sender is not FrameworkElement host)
+		{
+			return;
+		}
+		BeginProgressScrub(host, primary: true, sessionKey: null, e);
+	}
+
+	private void OnChipProgressSeek(object sender, MouseButtonEventArgs e)
+	{
+		if (sender is not FrameworkElement host)
+		{
+			return;
+		}
+		if (host.DataContext is not SideSessionViewModel side || !side.CanScrubProgress)
+		{
+			return;
+		}
+		BeginProgressScrub(host, primary: false, side.SessionKey, e);
+	}
+
+	private void BeginProgressScrub(FrameworkElement host, bool primary, string? sessionKey, MouseButtonEventArgs e)
+	{
+		DetachProgressScrubHandlers(endScrub: true);
+		_scrubHost = host;
+		_scrubPrimary = primary;
+		_scrubSessionKey = sessionKey;
+		_scrubEnding = false;
+		_scrubBusy = false;
+		_scrubPending = false;
+		_scrubPendingCommit = false;
+		if (primary)
+		{
+			_viewModel.BeginPrimaryProgressScrub();
+		}
+		else if (!string.IsNullOrEmpty(sessionKey))
+		{
+			_viewModel.BeginSideProgressScrub(sessionKey);
+		}
+		host.CaptureMouse();
+		host.MouseMove += OnProgressScrubMove;
+		host.MouseLeftButtonUp += OnProgressScrubUp;
+		host.LostMouseCapture += OnProgressScrubLostCapture;
+		e.Handled = true;
+		// Preview only while dragging — commit SMTC seek once on release.
+		QueueProgressScrub(RatioFromHost(host, e.GetPosition(host)), commit: false);
+	}
+
+	private void OnProgressScrubMove(object sender, MouseEventArgs e)
+	{
+		if (_scrubHost == null || _scrubEnding || e.LeftButton != MouseButtonState.Pressed)
+		{
+			return;
+		}
+		QueueProgressScrub(RatioFromHost(_scrubHost, e.GetPosition(_scrubHost)), commit: false);
+	}
+
+	private void OnProgressScrubUp(object sender, MouseButtonEventArgs e)
+	{
+		if (_scrubHost == null || _scrubEnding)
+		{
+			return;
+		}
+		e.Handled = true;
+		_ = FinishProgressScrubAsync(RatioFromHost(_scrubHost, e.GetPosition(_scrubHost)));
+	}
+
+	private void OnProgressScrubLostCapture(object sender, MouseEventArgs e)
+	{
+		if (_scrubHost == null || _scrubEnding)
+		{
+			return;
+		}
+		_ = FinishProgressScrubAsync(_scrubRatio);
+	}
+
+	private async Task FinishProgressScrubAsync(double ratio)
+	{
+		if (_scrubEnding)
+		{
+			return;
+		}
+		_scrubEnding = true;
+		bool primary = _scrubPrimary;
+		string? sessionKey = _scrubSessionKey;
+		_scrubRatio = ratio;
+		// Detach first so Up+LostCapture cannot both commit a seek.
+		DetachProgressScrubHandlers(endScrub: false);
+		if (primary)
+		{
+			await _viewModel.ScrubToProgressAsync(ratio, commitToPlayer: true);
+			_viewModel.EndPrimaryProgressScrub();
+		}
+		else if (!string.IsNullOrEmpty(sessionKey))
+		{
+			await _viewModel.ScrubSideToProgressAsync(sessionKey, ratio, commitToPlayer: true);
+			_viewModel.EndSideProgressScrub(sessionKey);
+		}
+	}
+
+	private void DetachProgressScrubHandlers(bool endScrub)
+	{
+		if (_scrubHost == null)
+		{
+			return;
+		}
+		FrameworkElement host = _scrubHost;
+		bool primary = _scrubPrimary;
+		string? sessionKey = _scrubSessionKey;
+		_scrubHost = null;
+		_scrubSessionKey = null;
+		host.MouseMove -= OnProgressScrubMove;
+		host.MouseLeftButtonUp -= OnProgressScrubUp;
+		host.LostMouseCapture -= OnProgressScrubLostCapture;
+		if (host.IsMouseCaptured)
+		{
+			host.ReleaseMouseCapture();
+		}
+		if (endScrub && !_scrubEnding)
+		{
+			if (primary)
+			{
+				_viewModel.EndPrimaryProgressScrub();
+			}
+			else if (!string.IsNullOrEmpty(sessionKey))
+			{
+				_viewModel.EndSideProgressScrub(sessionKey);
+			}
+		}
+	}
+
+	private void QueueProgressScrub(double ratio, bool commit)
+	{
+		if (_scrubEnding)
+		{
+			return;
+		}
+		_scrubRatio = ratio;
+		_scrubPending = true;
+		if (commit)
+		{
+			_scrubPendingCommit = true;
+		}
+		if (!_scrubBusy)
+		{
+			_ = DrainProgressScrubAsync();
+		}
+	}
+
+	private async Task DrainProgressScrubAsync()
+	{
+		if (_scrubBusy || _scrubEnding)
+		{
+			return;
+		}
+		_scrubBusy = true;
+		try
+		{
+			while (_scrubPending && !_scrubEnding)
+			{
+				double ratio = _scrubRatio;
+				_scrubPending = false;
+				_scrubPendingCommit = false;
+				bool primary = _scrubPrimary;
+				string? sessionKey = _scrubSessionKey;
+				// Preview only in the drain loop — commit goes through FinishProgressScrubAsync once.
+				if (primary)
+				{
+					await _viewModel.ScrubToProgressAsync(ratio, commitToPlayer: false);
+				}
+				else if (!string.IsNullOrEmpty(sessionKey))
+				{
+					await _viewModel.ScrubSideToProgressAsync(sessionKey, ratio, commitToPlayer: false);
+				}
+			}
+		}
+		finally
+		{
+			_scrubBusy = false;
+		}
+	}
+
+	private static double RatioFromHost(FrameworkElement host, Point position)
+	{
+		double width = Math.Max(host.ActualWidth, 1.0);
+		return Math.Clamp(position.X / width, 0.0, 1.0);
 	}
 
 	private void OnRestartClick(object sender, RoutedEventArgs e)

@@ -11,6 +11,12 @@ public sealed class TransitionCoordinator
 	private readonly Func<TransitionPlan, Task> _run;
 	private readonly object _gate = new();
 	private TransitionRequest? _desired;
+	/// <summary>
+	/// StateChanged that arrived while a Demote request is still unsettled.
+	/// Must not replace _desired (would skip Demote); applied right after Demote settles.
+	/// Dropping it left play+play stuck as paused+play when both sources resumed mid-demote.
+	/// </summary>
+	private TransitionRequest? _followUp;
 	private Task _pump = Task.CompletedTask;
 	private long _desiredVersion;
 	private long _settledVersion;
@@ -29,7 +35,7 @@ public sealed class TransitionCoordinator
 		{
 			lock (_gate)
 			{
-				return _desired?.Target ?? Committed;
+				return _followUp?.Target ?? _desired?.Target ?? Committed;
 			}
 		}
 	}
@@ -58,10 +64,12 @@ public sealed class TransitionCoordinator
 				&& _settledVersion != _desiredVersion;
 			if (demotePending && request.Intent == TransitionIntent.StateChanged)
 			{
+				_followUp = request;
 				return _pump;
 			}
 			_desired = request;
 			_desiredVersion++;
+			_followUp = null;
 			if (_pump.IsCompleted)
 			{
 				_pump = PumpAsync();
@@ -80,6 +88,7 @@ public sealed class TransitionCoordinator
 			}
 			Committed = state;
 			_desired = null;
+			_followUp = null;
 			_settledVersion = _desiredVersion;
 		}
 	}
@@ -113,6 +122,12 @@ public sealed class TransitionCoordinator
 				lock (_gate)
 				{
 					_settledVersion = version;
+					if (_followUp != null)
+					{
+						_desired = _followUp;
+						_followUp = null;
+						_desiredVersion++;
+					}
 					if (_settledVersion == _desiredVersion)
 					{
 						_desired = null;

@@ -88,7 +88,7 @@ internal static class MediaSourceFormatter
 		{
 			return "Edge";
 		}
-		if (ContainsAny(value, "firefox", "mozilla"))
+		if (MediaKindHelper.IsFirefoxAppId(value) || ContainsAny(value, "firefox", "mozilla", "308046b0af4a39cb"))
 		{
 			return "Firefox";
 		}

@@ -14,6 +14,11 @@ public sealed class ChipVolumePresenter : IChipVolumePresenter
 	private const float SyncEpsilon = 0.004f;
 	private const float ChangeEpsilon = 0.0005f;
 	private const float MuteEpsilon = 0.001f;
+	/// <summary>
+	/// WASAPI session peaks for music rarely hit 1.0; scale so loud content can reach
+	/// the yellow/red band when app + Windows master are maxed.
+	/// </summary>
+	private const float PeakDisplayGain = 2.2f;
 
 	private readonly IAppVolumeGateway _volume;
 	private readonly DeferredAppVolume _write;
@@ -117,7 +122,16 @@ public sealed class ChipVolumePresenter : IChipVolumePresenter
 			SetVolumeLevel(state.Volume);
 		}
 		SetMuted(state.IsMuted);
-		SetPeak(state.IsMuted ? 0f : Math.Clamp(state.Peak * (0.2f + 0.8f * state.Volume), 0f, 1f));
+		// Audible ≈ session peak × per-app volume × Windows master (not the old 0.2+0.8 hack).
+		if (state.IsMuted || state.MasterMuted || state.Volume <= MuteEpsilon || state.MasterVolume <= MuteEpsilon)
+		{
+			SetPeak(0.0);
+		}
+		else
+		{
+			float audible = state.Peak * state.Volume * state.MasterVolume;
+			SetPeak(Math.Clamp(audible * PeakDisplayGain, 0f, 1f));
+		}
 	}
 
 	public bool ToggleMute(string? appId)

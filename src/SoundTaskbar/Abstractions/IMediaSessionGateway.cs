@@ -37,6 +37,8 @@ public interface IMediaSessionGateway : IDisposable
 
 	Task<bool> SeekByAsync(TimeSpan delta, string? sessionKey = null);
 
+	Task<bool> SeekToAsync(TimeSpan position, string? sessionKey = null);
+
 	Task<bool> TogglePlayPauseAsync(string? sessionKey = null);
 
 	Task<bool> PreviousOrSeekBackAsync(string? sessionKey = null);

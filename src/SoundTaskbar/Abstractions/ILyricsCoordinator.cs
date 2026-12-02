@@ -70,7 +70,7 @@ public interface ILyricsCoordinator : INotifyPropertyChanged, IDisposable
 	bool IsVideoNoticeActive { get; }
 
 	// ── Events ───────────────────────────────────────────────────────────
-	event EventHandler? LyricsLineChanging;
+	event EventHandler<LyricsLineChangingEventArgs>? LyricsLineChanging;
 
 	event EventHandler? LyricsTrackRefreshing;
 
@@ -118,6 +118,14 @@ public interface ILyricsCoordinator : INotifyPropertyChanged, IDisposable
 
 	/// <summary>Non-animated jump (seek back / restart).</summary>
 	void SnapToPosition(TimeSpan position);
+
+	/// <summary>
+	/// Progress-bar scrub preview: update lyric lines without morph, keep SyncToPosition frozen.
+	/// </summary>
+	void PreviewScrubToPosition(TimeSpan position);
+
+	/// <summary>Block SyncToPosition (progress scrub / seek drag) so lyric lines do not morph.</summary>
+	void FreezeScrub();
 
 	void UnfreezeScrub();
 
